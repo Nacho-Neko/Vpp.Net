@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Pure managed VPP Binary API client for .NET (GoVPP-compatible socket transport).</Description>
+    <RootNamespace>Vpp.Net</RootNamespace>
+    <AssemblyName>Vpp.Net</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Vpp.Net.Tests" />
+    <InternalsVisibleTo Include="Vpp.Net.Dhcp" />
+  </ItemGroup>
+
+</Project>

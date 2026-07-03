@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Vpp.Net.BinApiGen</RootNamespace>
+    <AssemblyName>vpp-binapi-gen</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Vpp.Net\Vpp.Net.csproj" />
+  </ItemGroup>
+
+</Project>

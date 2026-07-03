@@ -1,0 +1,13 @@
+**/bin/
+**/obj/
+**/out/
+.vs/
+.idea/
+*.user
+*.suo
+[Tt]est[Rr]esults/
+*.trx
+
+# Native build artifacts (make in native/vpp-session-bridge)
+native/vpp-session-bridge/vpp-session-bridge
+native/vpp-session-bridge/vpp-session-bridge-mock

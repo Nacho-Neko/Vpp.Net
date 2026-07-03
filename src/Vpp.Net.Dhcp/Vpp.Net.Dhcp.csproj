@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>DHCP server over VPP memif shared memory (per vhost-user channel).</Description>
+    <RootNamespace>Vpp.Net.Dhcp</RootNamespace>
+    <AssemblyName>Vpp.Net.Dhcp</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Vpp.Net\Vpp.Net.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Vpp.Net.Tests" />
+  </ItemGroup>
+
+</Project>
