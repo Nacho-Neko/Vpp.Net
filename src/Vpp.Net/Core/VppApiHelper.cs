@@ -77,4 +77,33 @@ public static class VppApiHelper
 
         return routes;
     }
+
+    public static async Task<IReadOnlyList<SwInterfaceDetails>> DumpInterfacesAsync(
+        IVppConnection conn,
+        CancellationToken cancellationToken = default)
+    {
+        var details = new List<SwInterfaceDetails>();
+        await foreach (var detail in conn.DumpAsync<SwInterfaceDump, SwInterfaceDetails>(
+                           new SwInterfaceDump(),
+                           cancellationToken).ConfigureAwait(false))
+        {
+            details.Add(detail);
+        }
+
+        return details;
+    }
+
+    public static async Task<Dictionary<string, uint>> DumpInterfaceNameMapAsync(
+        IVppConnection conn,
+        CancellationToken cancellationToken = default)
+    {
+        var map = new Dictionary<string, uint>(StringComparer.Ordinal);
+        foreach (var detail in await DumpInterfacesAsync(conn, cancellationToken).ConfigureAwait(false))
+        {
+            if (!string.IsNullOrEmpty(detail.InterfaceName))
+                map[detail.InterfaceName] = detail.SwIfIndex;
+        }
+
+        return map;
+    }
 }
