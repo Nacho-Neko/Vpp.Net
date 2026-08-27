@@ -14,6 +14,9 @@ public static class VppConstants
     public const uint FibPathTypeNormal = 0;
     public const uint FibPathFlagNone = 0;
     public const uint FibPathNhProtoIp4 = 0;
+
+    /// <summary>VPP <c>VNET_API_ERROR_IF_ALREADY_EXISTS</c>.</summary>
+    public const int IfAlreadyExists = -79;
 }
 
 public sealed class ShowVersion : IVppCodecMessage

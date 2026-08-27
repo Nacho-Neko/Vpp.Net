@@ -99,11 +99,17 @@ public static class VppApiHelper
     {
         var map = new Dictionary<string, uint>(StringComparer.Ordinal);
         foreach (var detail in await DumpInterfacesAsync(conn, cancellationToken).ConfigureAwait(false))
-        {
-            if (!string.IsNullOrEmpty(detail.InterfaceName))
-                map[detail.InterfaceName] = detail.SwIfIndex;
-        }
+            IndexInterface(map, detail);
 
         return map;
+    }
+
+    /// <summary>VPP vhost 显示名是 <c>VirtualEthernet0/0/N</c>,创建时写的是 <c>tag</c>,两边都要能解析.</summary>
+    public static void IndexInterface(Dictionary<string, uint> map, SwInterfaceDetails detail)
+    {
+        if (!string.IsNullOrEmpty(detail.InterfaceName))
+            map[detail.InterfaceName] = detail.SwIfIndex;
+        if (!string.IsNullOrEmpty(detail.Tag))
+            map[detail.Tag] = detail.SwIfIndex;
     }
 }
