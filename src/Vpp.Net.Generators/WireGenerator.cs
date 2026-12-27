@@ -34,14 +34,25 @@ public sealed class WireGenerator : IIncrementalGenerator
         var members = new StringBuilder();
         var modifier = type.IsValueType ? "readonly " : "";
 
+        var fields = type.GetMembers().OfType<IFieldSymbol>()
+            .Where(f => !f.IsStatic && !f.IsConst)
+            .Select(f => Layout(f.AssociatedSymbol ?? f, f.Type))
+            .ToList();
+
         if (attribute.ConstructorArguments.Length == 2)
         {
             var name = (string)attribute.ConstructorArguments[0].Value!;
             var id = $"{name}_{(uint)attribute.ConstructorArguments[1].Value!:x8}";
             if (name.EndsWith("_reply") || name.EndsWith("_details"))
             {
+                // 回复的 retval 一般紧跟在 context 后面,DTO 里不列;个别消息把它放在别的字段后面,那就在 DTO 里按位置列出来.
+                var retval = name.EndsWith("_details") ? "retval = 0; return ReadFields(ref r);"
+                    : fields.Any(f => f.Name == "Retval") ? "var reply = ReadFields(ref r); retval = reply.Retval; return reply;"
+                    : "retval = r.I32(); return ReadFields(ref r);";
                 interfaces.Add($"global::Vpp.Net.IVppReply<{self}>");
                 members.AppendLine($"    static string global::Vpp.Net.IVppReply<{self}>.Id => \"{id}\";").AppendLine();
+                members.AppendLine($"    static {self} global::Vpp.Net.IVppReply<{self}>.ReadReply(ref {Reader} r, out int retval)")
+                    .AppendLine($"    {{ {retval} }}").AppendLine();
             }
             else
             {
@@ -56,15 +67,27 @@ public sealed class WireGenerator : IIncrementalGenerator
         var fixedSize = 0;
         var write = new StringBuilder();
         var read = new StringBuilder();
-        foreach (var field in type.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst))
+        foreach (var field in fields)
         {
-            var member = field.AssociatedSymbol ?? field;
-            var layout = Layout(member.Name, field.Type, member);
-            fixedSize += layout.FixedSize;
-            if (layout.Size is not null)
-                size.Add(layout.Size);
-            write.AppendLine($"        {layout.Write}");
-            read.AppendLine($"        {member.Name} = {layout.Read},");
+            // 个数字段默认紧挨在数组前面;标了 Before 的在那个字段前面.
+            foreach (var vector in fields.Where(v => v.CountSize is not null && (v.CountBefore ?? v.Name) == field.Name))
+            {
+                var (method, cast, readCount) = vector.CountSize switch
+                {
+                    1 => ("U8", "byte", "r.U8()"),
+                    2 => ("U16", "ushort", "r.U16()"),
+                    _ => ("U32", "uint", "checked((int)r.U32())"),
+                };
+                fixedSize += vector.CountSize!.Value;
+                write.AppendLine($"        w.{method}(checked(({cast})({vector.Name}?.Length ?? 0)));");
+                read.AppendLine($"        int {Count(vector.Name)} = {readCount};");
+            }
+
+            fixedSize += field.FixedSize;
+            if (field.Size is not null)
+                size.Add(field.Size);
+            write.AppendLine($"        {field.Write}");
+            read.AppendLine($"        var {Local(field.Name)} = {field.Read};");
         }
 
         if (fixedSize > 0 || size.Count == 0)
@@ -72,7 +95,10 @@ public sealed class WireGenerator : IIncrementalGenerator
 
         members.AppendLine($"    {modifier}int {Wire}.Size => {string.Join(" + ", size)};").AppendLine();
         members.AppendLine($"    {modifier}void {Wire}.Write(ref {Writer} w)").AppendLine("    {").Append(write).AppendLine("    }").AppendLine();
-        members.AppendLine($"    static {self} {Wire}<{self}>.Read(ref {Reader} r) => new()").AppendLine("    {").Append(read).AppendLine("    };");
+        members.AppendLine($"    static {self} {Wire}<{self}>.Read(ref {Reader} r) => ReadFields(ref r);").AppendLine();
+        members.AppendLine($"    private static {self} ReadFields(ref {Reader} r)").AppendLine("    {").Append(read)
+            .AppendLine($"        return new() {{ {string.Join(", ", fields.Select(f => $"{f.Name} = {Local(f.Name)}"))} }};")
+            .AppendLine("    }");
 
         var kind = (type.IsRecord, type.IsValueType) switch
         {
@@ -96,55 +122,75 @@ public sealed class WireGenerator : IIncrementalGenerator
         return ($"{type.ToDisplayString().Replace('<', '_').Replace('>', '_')}.g.cs", text);
     }
 
+    private static string Local(string name) => $"__{name}";
+
+    private static string Count(string name) => $"__{name}Count";
+
     private static string? Named(AttributeData attribute, string name)
         => attribute.NamedArguments.FirstOrDefault(a => a.Key == name).Value.Value is ITypeSymbol type
             ? type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
             : null;
 
-    private static int? Argument(ISymbol member, string attribute)
-        => member.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == attribute)?.ConstructorArguments[0].Value as int?;
-
-    /// <summary>一个字段:固定占多少字节,另外随内容变的那部分怎么算,怎么写,怎么读.</summary>
-    private static (int FixedSize, string? Size, string Write, string Read) Layout(string name, ITypeSymbol type, ISymbol member)
+    /// <summary>一个字段在线上怎么排.</summary>
+    /// <param name="fixedSize">固定占多少字节.</param>
+    /// <param name="size">另外随内容变的那部分怎么算.</param>
+    /// <param name="countSize">变长数组的个数字段有几个字节;不是变长数组就是 null.</param>
+    /// <param name="countBefore">个数字段排在哪个字段前面;null 是紧挨在数组自己前面.</param>
+    private sealed class Field(
+        string name, int fixedSize, string? size, string write, string read, int? countSize = null, string? countBefore = null)
     {
-        var fixedLength = Argument(member, "VppFixedAttribute");
-        var countSize = Argument(member, "VppVectorAttribute");
+        public string Name { get; } = name;
+        public int FixedSize { get; } = fixedSize;
+        public string? Size { get; } = size;
+        public string Write { get; } = write;
+        public string Read { get; } = read;
+        public int? CountSize { get; } = countSize;
+        public string? CountBefore { get; } = countBefore;
+    }
+
+    private static Field Layout(ISymbol member, ITypeSymbol type)
+    {
+        var name = member.Name;
+        var fixedLength = Attribute(member, "VppFixedAttribute")?.ConstructorArguments[0].Value as int?;
+        var vector = Attribute(member, "VppVectorAttribute");
 
         if (Primitive(type) is var (method, bytes, cast))
         {
             return type.TypeKind == TypeKind.Enum
-                ? (bytes, null, $"w.{method}(({cast}){name});", $"({type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})r.{method}()")
-                : (bytes, null, $"w.{method}({name});", $"r.{method}()");
+                ? new Field(name, bytes, null, $"w.{method}(({cast}){name});", $"({type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})r.{method}()")
+                : new Field(name, bytes, null, $"w.{method}({name});", $"r.{method}()");
         }
 
         if (type.SpecialType == SpecialType.System_String)
         {
             return fixedLength is { } length
-                ? (length, null, $"w.String({name}, {length});", $"r.String({length})")
-                : (4, $"global::System.Text.Encoding.UTF8.GetByteCount({name} ?? \"\")", $"w.String({name});", "r.String()");
+                ? new Field(name, length, null, $"w.String({name}, {length});", $"r.String({length})")
+                : new Field(name, 4, $"global::System.Text.Encoding.UTF8.GetByteCount({name} ?? \"\")", $"w.String({name});", "r.String()");
         }
 
         if (type is IArrayTypeSymbol { ElementType: var element })
         {
             var isBytes = element.SpecialType == SpecialType.System_Byte;
             var item = element.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            if (!isBytes && Primitive(element) is not null)
-                return Unsupported(name, type);
+            var primitive = isBytes ? null : Primitive(element);
 
-            if (fixedLength is { } length)
+            if (fixedLength is { } length && primitive is null)
             {
                 return isBytes
-                    ? (length, null, $"w.Bytes({name}, {length});", $"r.Bytes({length})")
-                    : (0, $"{length} * {Writer}.SizeOf(default({item}))", $"w.Items<{item}>({name}, {length});", $"r.Items<{item}>({length})");
+                    ? new Field(name, length, null, $"w.Bytes({name}, {length});", $"r.Bytes({length})")
+                    : new Field(name, 0, $"{length} * {Writer}.SizeOf(default({item}))", $"w.Items<{item}>({name}, {length});", $"r.Items<{item}>({length})");
             }
 
-            if (countSize is 1 or 2 or 4)
+            if (vector?.ConstructorArguments[0].Value is 1 or 2 or 4)
             {
-                var count = countSize switch { 1 => ("U8", "byte", "r.U8()"), 2 => ("U16", "ushort", "r.U16()"), _ => ("U32", "uint", "checked((int)r.U32())") };
-                var writeCount = $"w.{count.Item1}(checked(({count.Item2})({name}?.Length ?? 0)));";
+                var countSize = (int)vector.ConstructorArguments[0].Value!;
+                var before = vector.NamedArguments.FirstOrDefault(a => a.Key == "Before").Value.Value as string;
+                var count = Count(name);
                 return isBytes
-                    ? (countSize.Value, $"({name}?.Length ?? 0)", $"{writeCount} w.Bytes({name});", $"r.Bytes({count.Item3})")
-                    : (countSize.Value, $"{Writer}.SizeOf<{item}>({name})", $"{writeCount} w.Items<{item}>({name});", $"r.Items<{item}>({count.Item3})");
+                    ? new Field(name, 0, $"({name}?.Length ?? 0)", $"w.Bytes({name});", $"r.Bytes({count})", countSize, before)
+                    : primitive is var (many, width, _)
+                        ? new Field(name, 0, $"{width} * ({name}?.Length ?? 0)", $"w.{many}s({name});", $"r.{many}s({count})", countSize, before)
+                        : new Field(name, 0, $"{Writer}.SizeOf<{item}>({name})", $"w.Items<{item}>({name});", $"r.Items<{item}>({count})", countSize, before);
             }
 
             return Unsupported(name, type);
@@ -153,16 +199,19 @@ public sealed class WireGenerator : IIncrementalGenerator
         if (type.TypeKind is TypeKind.Struct or TypeKind.Class)
         {
             var nested = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            return (0, $"{Writer}.SizeOf({name})", $"w.Write({name});", $"r.Read<{nested}>()");
+            return new Field(name, 0, $"{Writer}.SizeOf({name})", $"w.Write({name});", $"r.Read<{nested}>()");
         }
 
         return Unsupported(name, type);
     }
 
-    private static (int, string?, string, string) Unsupported(string name, ITypeSymbol type)
+    private static AttributeData? Attribute(ISymbol member, string name)
+        => member.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == name);
+
+    private static Field Unsupported(string name, ITypeSymbol type)
     {
         var error = $"\n#error Vpp.Net.Generators: 不知道 {name} ({type.ToDisplayString()}) 在线上怎么排;数组要标 [VppFixed] 或 [VppVector]\n";
-        return (0, null, error, $"default!{error}");
+        return new Field(name, 0, null, error, $"default!{error}");
     }
 
     /// <summary>基本类型和枚举:读写方法名,字节数,枚举的底层类型.</summary>

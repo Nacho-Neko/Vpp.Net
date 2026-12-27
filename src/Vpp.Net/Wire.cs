@@ -55,6 +55,20 @@ public ref struct WireWriter(Span<byte> buffer)
         Encoding.UTF8.GetBytes(value ?? "", Take(length));
     }
 
+    /// <summary><c>u16 x[len]</c>.</summary>
+    public void U16s(ReadOnlySpan<ushort> values)
+    {
+        foreach (var value in values)
+            U16(value);
+    }
+
+    /// <summary><c>u32 x[len]</c>.</summary>
+    public void U32s(ReadOnlySpan<uint> values)
+    {
+        foreach (var value in values)
+            U32(value);
+    }
+
     public void Write<T>(T value)
         where T : IVppWire
         => value.Write(ref this);
@@ -146,6 +160,22 @@ public ref struct WireReader(ReadOnlySpan<byte> data)
 
     /// <summary><c>string x[]</c>.</summary>
     public string String() => Encoding.UTF8.GetString(Take(checked((int)U32())));
+
+    public ushort[] U16s(int count)
+    {
+        var values = count == 0 ? [] : new ushort[count];
+        for (var i = 0; i < count; i++)
+            values[i] = U16();
+        return values;
+    }
+
+    public uint[] U32s(int count)
+    {
+        var values = count == 0 ? [] : new uint[count];
+        for (var i = 0; i < count; i++)
+            values[i] = U32();
+        return values;
+    }
 
     public T Read<T>()
         where T : IVppWire<T>

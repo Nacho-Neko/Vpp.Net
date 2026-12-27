@@ -35,13 +35,16 @@ public interface IVppDump<TDetails> : IVppMessage
     where TDetails : IVppReply<TDetails>;
 
 /// <summary>
-/// VPP 回来的消息.<c>*_reply</c> 的字段是 retval 之后的部分(retval 由连接读走并检查),
-/// <c>*_details</c> 的字段是 context 之后的部分.
+/// VPP 回来的消息.<c>*_reply</c> 的 retval 一般紧跟在 context 后面,DTO 里不列;
+/// 个别消息把它放在别的字段后面,那就在 DTO 里按位置列一个 <c>Retval</c>.<c>*_details</c> 没有 retval.
 /// </summary>
 public interface IVppReply<TSelf> : IVppWire<TSelf>
     where TSelf : IVppReply<TSelf>
 {
     static abstract string Id { get; }
+
+    /// <summary>读 context 之后的全部内容;retval 在哪由消息自己知道,没有的给 0.</summary>
+    static abstract TSelf ReadReply(ref WireReader reader, out int retval);
 }
 
 /// <summary>VPP Binary API 连接.retval 不是 0 时抛 <see cref="VppApiException"/>.</summary>
@@ -83,9 +86,12 @@ public sealed class VppFixedAttribute(int length) : Attribute
     public int Length { get; } = length;
 }
 
-/// <summary>变长数组:前面紧挨着一个 <paramref name="countSize"/> 字节的元素个数字段.</summary>
+/// <summary>变长数组:元素个数在一个 <paramref name="countSize"/> 字节的字段里,DTO 里不单列.</summary>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field)]
 public sealed class VppVectorAttribute(int countSize) : Attribute
 {
     public int CountSize { get; } = countSize;
+
+    /// <summary>个数字段不紧挨在数组前面时,它排在哪个字段的前面(写那个字段的名字).</summary>
+    public string? Before { get; init; }
 }

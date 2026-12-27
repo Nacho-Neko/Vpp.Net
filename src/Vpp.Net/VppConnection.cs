@@ -85,15 +85,22 @@ public sealed class VppConnection : IVppConnection
     {
         // autoreply:回复叫 <名字>_reply,只有 retval,所以 CRC 都一样.
         using var reply = await ExchangeAsync(request, $"{request.Id[..^9]}_reply_e8d4e804", cancellationToken).ConfigureAwait(false);
-        Accepted(reply, request);
+        if (BinaryPrimitives.ReadInt32BigEndian(reply.Body) is var retval and not 0)
+            throw new VppApiException($"{request.Id} failed: retval {retval}", retval);
     }
 
     public async Task<TReply> InvokeAsync<TReply>(IVppRequest<TReply> request, CancellationToken cancellationToken = default)
         where TReply : IVppReply<TReply>
     {
-        using var reply = await ExchangeAsync(request, TReply.Id, cancellationToken).ConfigureAwait(false);
-        var reader = Accepted(reply, request);
-        return TReply.Read(ref reader);
+        using var message = await ExchangeAsync(request, TReply.Id, cancellationToken).ConfigureAwait(false);
+        return Parse(message, request);
+
+        static TReply Parse(Received message, IVppMessage request)
+        {
+            var reader = new WireReader(message.Body);
+            var reply = TReply.ReadReply(ref reader, out var retval);
+            return retval == 0 ? reply : throw new VppApiException($"{request.Id} failed: retval {retval}", retval);
+        }
     }
 
     public async IAsyncEnumerable<TDetails> DumpAsync<TDetails>(
@@ -128,7 +135,7 @@ public sealed class VppConnection : IVppConnection
         static TDetails Parse(Received message)
         {
             var reader = new WireReader(message.Body);
-            return TDetails.Read(ref reader);
+            return TDetails.ReadReply(ref reader, out _);
         }
     }
 
@@ -348,15 +355,6 @@ public sealed class VppConnection : IVppConnection
             ExceptionDispatchInfo.Throw(fault);
             throw;
         }
-    }
-
-    /// <summary>回复的 context 后面先是 i32 retval;不是 0 就是 VPP 拒绝了.</summary>
-    private static WireReader Accepted(Received reply, IVppMessage request)
-    {
-        var reader = new WireReader(reply.Body);
-        if (reader.I32() is var retval and not 0)
-            throw new VppApiException($"{request.Id} failed: retval {retval}", retval);
-        return reader;
     }
 
     /// <summary>收到的一条消息,内存是借的:解析完就还,解析出来的值不指向它.</summary>

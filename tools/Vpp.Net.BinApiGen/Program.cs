@@ -114,11 +114,13 @@ sealed class Scaffold(string version, string outDir, bool force, Dictionary<stri
             // 头:_vl_msg_id,请求还有 client_index,然后 context;回复再跳过 retval.
             var header = raw.TakeWhile(f => f[1]!.GetValue<string>() is "_vl_msg_id" or "client_index" or "context").Count();
             raw = raw.Skip(header).ToList();
+            // retval 一般紧跟在 context 后面,由连接读走,DTO 里不列;不在最前面的(如 acl_add_replace_reply)留在原位.
             if (name.EndsWith("_reply"))
             {
-                if (raw.Count == 0 || raw[0][1]!.GetValue<string>() != "retval")
-                    throw new InvalidOperationException($"{name} 不是以 retval 开头的回复");
-                raw.RemoveAt(0);
+                if (raw.Count > 0 && raw[0][1]!.GetValue<string>() == "retval")
+                    raw.RemoveAt(0);
+                else if (raw.All(f => f[1]!.GetValue<string>() != "retval"))
+                    throw new InvalidOperationException($"{name} 里没有 retval");
             }
         }
 
@@ -156,13 +158,15 @@ sealed class Scaffold(string version, string outDir, bool force, Dictionary<stri
             }
             else
             {
-                // T x[count]:个数字段紧挨在前面,DTO 里不单列.
-                if (fields.Count == 0 || fields[^1].Name != countedBy)
-                    throw new InvalidOperationException($"{name}.{fieldName}: 个数字段 {countedBy} 不紧挨在它前面");
-                var counter = fields[^1];
-                fields.RemoveAt(fields.Count - 1);
+                // T x[count]:个数字段在 DTO 里不单列;它不紧挨在数组前面时,记下它排在谁的前面.
+                var at = fields.FindIndex(f => f.Name == countedBy);
+                if (at < 0)
+                    throw new InvalidOperationException($"{name}.{fieldName}: 找不到个数字段 {countedBy}");
+                var counter = fields[at];
+                var before = at == fields.Count - 1 ? "" : $", Before = nameof({Pascal(fields[at + 1].Name)})";
+                fields.RemoveAt(at);
                 cs = $"{Map(module, type)}[]";
-                attribute = $"[VppVector(sizeof({counter.Type}))]";
+                attribute = $"[VppVector(sizeof({counter.Type}){before})]";
                 initializer = "[]";
             }
 

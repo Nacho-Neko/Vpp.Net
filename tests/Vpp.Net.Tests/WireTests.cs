@@ -49,6 +49,29 @@ public sealed class WireTests
     }
 
     [Fact]
+    public void Count_field_can_sit_away_from_its_vector()
+    {
+        // acl_interface_set_acl_list { sw_if_index; u8 count; u8 n_input; u32 acls[count]; }
+        var bytes = Wire.Encode(new AclInterfaceSetAclList { SwIfIndex = 7, NInput = 1, Acls = [3, 9] });
+        Assert.Equal([0, 0, 0, 7, 2, 1, 0, 0, 0, 3, 0, 0, 0, 9], bytes);
+        var back = Wire.Decode<AclInterfaceSetAclList>(bytes);
+        Assert.Equal((7u, (byte)1), (back.SwIfIndex, back.NInput));
+        Assert.Equal([3u, 9u], back.Acls);
+    }
+
+    [Fact]
+    public void Retval_is_read_wherever_the_reply_puts_it()
+    {
+        // 一般紧跟在 context 后面.
+        Assert.Equal((new CreateLoopbackReply { SwIfIndex = 9 }, -3), Wire.DecodeReply<CreateLoopbackReply>([0xff, 0xff, 0xff, 0xfd, 0, 0, 0, 9]));
+        // acl_add_replace_reply { context; u32 acl_index; i32 retval; }
+        var (reply, retval) = Wire.DecodeReply<AclAddReplaceReply>([0, 0, 0, 5, 0xff, 0xff, 0xff, 0xfe]);
+        Assert.Equal((5u, -2, -2), (reply.AclIndex, reply.Retval, retval));
+        // details 没有 retval.
+        Assert.Equal(0, Wire.DecodeReply<AclInterfaceListDetails>([0, 0, 0, 7, 1, 1, 0, 0, 0, 3]).Retval);
+    }
+
+    [Fact]
     public void Message_shorter_than_its_definition_is_rejected()
         => Assert.Throws<VppApiException>(() => Wire.Decode<CreateLoopbackReply>([0, 0]));
 }

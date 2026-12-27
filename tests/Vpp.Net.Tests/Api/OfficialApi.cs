@@ -53,15 +53,19 @@ internal sealed class OfficialApi
 
     public List<OfficialField> Type(string name) => Fields(_types[name]);
 
-    /// <summary>头之后的字段;回复再去掉 retval,和 DTO 的约定一样.</summary>
+    /// <summary>
+    /// 头之后的字段,和 DTO 的约定一样:回复的 retval 紧跟在 context 后面时不算在内,
+    /// 排在别的字段后面时留在原位.
+    /// </summary>
     public List<OfficialField> Body(string message)
     {
         var fields = Fields(_messages[message]);
         fields.RemoveRange(0, fields.TakeWhile(f => f.Name is "_vl_msg_id" or "client_index" or "context").Count());
         if (message.EndsWith("_reply", StringComparison.Ordinal))
         {
-            Assert.Equal(("i32", "retval"), (fields[0].Type, fields[0].Name));
-            fields.RemoveAt(0);
+            Assert.Contains(fields, f => (f.Type, f.Name) == ("i32", "retval"));
+            if (fields[0].Name == "retval")
+                fields.RemoveAt(0);
         }
 
         return fields;
