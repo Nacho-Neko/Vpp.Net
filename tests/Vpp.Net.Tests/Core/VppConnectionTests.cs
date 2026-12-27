@@ -1,0 +1,101 @@
+using System.Diagnostics;
+using Vpp.Net.Api;
+using Vpp.Net.Core;
+
+namespace Vpp.Net.Tests.Core;
+
+public sealed class VppConnectionTests : IAsyncLifetime
+{
+    private readonly FakeVppServer _vpp = new();
+    private VppConnection _connection = null!;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync() => _connection = await VppConnection.ConnectAsync(_vpp.Path, cancellationToken: Ct);
+
+    public async ValueTask DisposeAsync()
+    {
+        await _connection.DisposeAsync();
+        await _vpp.DisposeAsync();
+    }
+
+    private async Task<List<uint>> DumpAsync(uint rows)
+    {
+        var got = new List<uint>();
+        await foreach (var row in _connection.DumpAsync<RowDump, RowDetails>(new RowDump { Value = rows }, Ct))
+            got.Add(row.Value);
+        return got;
+    }
+
+    private async Task<uint> EchoAsync(uint value, CancellationToken ct)
+        => (await _connection.InvokeAsync<Echo, EchoReply>(new Echo { Value = value }, ct)).Value;
+
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(1u)]
+    [InlineData(2u)]
+    [InlineData(50u)]
+    public async Task Dump_keeps_every_row_in_order_when_all_frames_arrive_together(uint rows)
+    {
+        var expected = Enumerable.Range(0, (int)rows).Select(i => (uint)i).ToList();
+        for (var round = 0; round < 300; round++)
+            Assert.Equal(expected, await DumpAsync(rows));
+    }
+
+    [Fact]
+    public async Task Rows_left_from_an_abandoned_dump_do_not_reach_the_next_request()
+    {
+        for (uint round = 0; round < 300; round++)
+        {
+            await foreach (var row in _connection.DumpAsync<RowDump, RowDetails>(new RowDump { Value = 5 }, Ct))
+            {
+                Assert.Equal(0u, row.Value);
+                break;
+            }
+
+            Assert.Equal(round, await EchoAsync(round, Ct));
+            Assert.Equal(3, (await DumpAsync(3)).Count);
+        }
+    }
+
+    [Fact]
+    public async Task Requests_sharing_the_connection_each_get_their_own_reply()
+    {
+        var replies = await Task.WhenAll(Enumerable.Range(0, 500).Select(i => EchoAsync((uint)i, Ct)));
+        Assert.Equal(Enumerable.Range(0, 500).Select(i => (uint)i), replies);
+    }
+
+    [Fact]
+    public async Task Cancelled_request_leaves_the_connection_usable()
+    {
+        _vpp.Silent = true;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var waiting = EchoAsync(1, cancel.Token);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+
+        _vpp.Silent = false;
+        Assert.Equal(2u, await EchoAsync(2, Ct));
+    }
+
+    [Fact]
+    public async Task Silence_ends_in_a_timeout_not_a_cancellation()
+    {
+        const uint context = 1_000_000;
+        _connection.RegisterContext(context);
+        await Assert.ThrowsAsync<VppTimeoutException>(
+            () => _connection.ReceiveFrameAsync(context, TimeSpan.FromMilliseconds(50), Ct));
+    }
+
+    [Fact]
+    public async Task Losing_vpp_fails_waiting_and_later_requests_at_once()
+    {
+        _vpp.Silent = true;
+        var watch = Stopwatch.StartNew();
+        var waiting = EchoAsync(1, Ct);
+        _vpp.Drop();
+        await Assert.ThrowsAnyAsync<Exception>(() => waiting);
+        await Assert.ThrowsAsync<VppTransportException>(() => EchoAsync(2, Ct));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"{watch.Elapsed}");
+    }
+}

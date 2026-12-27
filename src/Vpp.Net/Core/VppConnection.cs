@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
+using System.Threading.Channels;
 using Vpp.Net.Api;
 using Vpp.Net.BinApi.Memclnt;
 using Vpp.Net.Codec;
@@ -8,19 +10,18 @@ namespace Vpp.Net.Core;
 
 /// <summary>
 /// 纯 async VPP 连接(对齐 GoVPP Connection/Stream;无 native callback).
-/// 后台读循环按 context 分发到 <see cref="TaskCompletionSource{T}"/>.
+/// 后台读循环按 context 分发,每个 context 一条先进先出的队列:同一个请求的多帧回复按到达顺序交出.
 /// </summary>
 public sealed class VppConnection : IVppConnection
 {
     private readonly SocketTransport _transport;
     private readonly string _clientName;
     private readonly TimeSpan _defaultTimeout;
-    private readonly ConcurrentDictionary<uint, TaskCompletionSource<byte[]>> _pending = new();
-    private readonly ConcurrentDictionary<uint, ConcurrentQueue<byte[]>> _frameQueues = new();
+    private readonly ConcurrentDictionary<uint, Channel<byte[]>> _replies = new();
 
     private CancellationTokenSource? _readerCts;
     private Task? _readerTask;
-    private Exception? _readerFault;
+    private volatile Exception? _readerFault;
     private uint _nextContext = 1;
     private ushort _sockDeleteMessageId;
     private Dictionary<string, ushort> _msgTable = new(StringComparer.Ordinal);
@@ -107,7 +108,6 @@ public sealed class VppConnection : IVppConnection
                 var detail = new TDetail();
                 MessageCodec.Decode(frame, detail);
                 yield return detail;
-                ArmReceive(dumpContext);
                 continue;
             }
 
@@ -127,25 +127,25 @@ public sealed class VppConnection : IVppConnection
         await _transport.WriteMessageAsync(frame, cancellationToken).ConfigureAwait(false);
     }
 
-    internal void ArmReceive(uint context)
+    /// <summary>登记 context,要在发送之前:回复可能马上就到.</summary>
+    internal void RegisterContext(uint context)
     {
-        if (_readerFault is { } fault)
-            throw new VppTransportException("VPP connection reader faulted", fault);
-
-        var tcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_pending.TryAdd(context, tcs))
+        var replies = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        if (!_replies.TryAdd(context, replies))
             throw new InvalidOperationException($"duplicate context {context}");
-        _frameQueues.TryAdd(context, new ConcurrentQueue<byte[]>());
+
+        // 登记之后再看:读循环是先记下故障再逐个通知,两边总有一边能看到.
+        if (_readerFault is { } fault)
+        {
+            ReleaseContext(context);
+            throw new VppTransportException("VPP connection reader faulted", fault);
+        }
     }
 
-    /// <summary>回收 context 的 pending 与缓冲队列(stream 结束/放弃 dump 时调用,防泄漏).</summary>
-    internal void ReleaseContext(uint context)
-    {
-        _pending.TryRemove(context, out _);
-        _frameQueues.TryRemove(context, out _);
-    }
+    /// <summary>注销 context(stream 结束/放弃 dump 时调用,防泄漏);之后到的帧直接丢弃.</summary>
+    internal void ReleaseContext(uint context) => _replies.TryRemove(context, out _);
 
-    internal async Task SendFrameArmedAsync(byte[] frame, uint context, CancellationToken cancellationToken)
+    internal async Task SendRegisteredFrameAsync(byte[] frame, uint context, CancellationToken cancellationToken)
     {
         try
         {
@@ -160,27 +160,25 @@ public sealed class VppConnection : IVppConnection
 
     internal async Task<byte[]> ReceiveFrameAsync(uint context, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        if (_frameQueues.TryGetValue(context, out var queue) && queue.TryDequeue(out var buffered))
-        {
-            _pending.TryRemove(context, out _);
+        if (!_replies.TryGetValue(context, out var replies))
+            throw new InvalidOperationException($"context {context} is not registered");
+        if (replies.Reader.TryRead(out var buffered))
             return buffered;
-        }
 
-        if (!_pending.TryGetValue(context, out var tcs))
-            throw new InvalidOperationException($"no pending receive armed for context {context}");
-
-        using var reg = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
-        using var timeoutCts = new CancellationTokenSource(timeout);
-        using var timeoutReg = timeoutCts.Token.Register(() =>
-            tcs.TrySetException(new VppTimeoutException($"VPP reply timeout for context {context}")));
-
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(timeout);
         try
         {
-            return await tcs.Task.ConfigureAwait(false);
+            return await replies.Reader.ReadAsync(limit.Token).ConfigureAwait(false);
         }
-        finally
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            _pending.TryRemove(context, out _);
+            throw new VppTimeoutException($"VPP reply timeout for context {context}");
+        }
+        catch (ChannelClosedException closed) when (closed.InnerException is { } fault)
+        {
+            ExceptionDispatchInfo.Throw(fault);
+            throw;
         }
     }
 
@@ -238,13 +236,9 @@ public sealed class VppConnection : IVppConnection
                 if (frame.Length < MessageCodec.ReplyHeaderSize)
                     continue;
 
-                var context = MessageCodec.DecodeReplyContext(frame);
-                if (_pending.TryGetValue(context, out var tcs) && tcs.TrySetResult(frame))
-                    continue;
-
-                // 仅缓冲已注册 context 的帧;未知 context(事件/过期回复)直接丢弃,避免无界堆积
-                if (_frameQueues.TryGetValue(context, out var queue))
-                    queue.Enqueue(frame);
+                // 未登记的 context(事件/过期回复)直接丢弃,避免无界堆积
+                if (_replies.TryGetValue(MessageCodec.DecodeReplyContext(frame), out var replies))
+                    replies.Writer.TryWrite(frame);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -254,11 +248,8 @@ public sealed class VppConnection : IVppConnection
         catch (Exception ex)
         {
             _readerFault = ex;
-            foreach (var kv in _pending)
-            {
-                if (_pending.TryRemove(kv.Key, out var tcs))
-                    tcs.TrySetException(ex);
-            }
+            foreach (var replies in _replies.Values)
+                replies.Writer.TryComplete(ex);
         }
     }
 
@@ -290,12 +281,9 @@ public sealed class VppConnection : IVppConnection
         }
 
         _transport.Dispose();
-        foreach (var kv in _pending)
-        {
-            if (_pending.TryRemove(kv.Key, out var tcs))
-                tcs.TrySetCanceled();
-        }
-        _frameQueues.Clear();
+        foreach (var replies in _replies.Values)
+            replies.Writer.TryComplete(new OperationCanceledException("VPP connection disposed"));
+        _replies.Clear();
     }
 
     private sealed class VppStream : IVppStream
@@ -325,10 +313,10 @@ public sealed class VppConnection : IVppConnection
             var msgId = _connection.GetMessageId(message);
             var context = _connection.AllocateContext();
             var frame = MessageCodec.Encode(message, msgId);
-            _connection.ArmReceive(context);
+            _connection.RegisterContext(context);
             _contexts.Add(context);
             _lastContext = context;
-            await _connection.SendFrameArmedAsync(frame, context, cancellationToken).ConfigureAwait(false);
+            await _connection.SendRegisteredFrameAsync(frame, context, cancellationToken).ConfigureAwait(false);
             return context;
         }
 
@@ -342,8 +330,6 @@ public sealed class VppConnection : IVppConnection
             var frame = MessageCodec.Encode(message, msgId);
             await _connection.SendFrameAsync(frame, context, cancellationToken).ConfigureAwait(false);
         }
-
-        internal void ArmReceive(uint context) => _connection.ArmReceive(context);
 
         public async Task<TReply> ReceiveAsync<TReply>(CancellationToken cancellationToken = default)
             where TReply : IVppCodecMessage, new()
