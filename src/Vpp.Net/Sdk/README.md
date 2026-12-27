@@ -6,10 +6,10 @@ VPP ↔ .NET **共享内存数据面 SDK**（办法 2）。后续 DHCP 等能力
 
 | 路径 | 说明 |
 |------|------|
-| `Native/` | `NativeHeap`(mmap 页对齐/可选大页)、`NativeMmap`；非 GC |
+| `Native/` | `Libc`(用到的系统调用,只在这一处声明)、`UnixScmRights`(传 fd)、`NativeMmap`(memfd 共享内存)、`NativeHeap`(mmap 页对齐/可选大页) |
 | `Memif/` | memif v2 slave、ring RX/TX |
 | `Session/` | VPP Session(TCP 已终结) → `SessionHost` + `ISessionStage` |
-| `Packets/` | `ref struct` 头解析 + `PacketView` / `MemifRxSlot` 批处理 |
+| `Packets/` | `ref struct` 头解析(Ethernet / IPv4 / IPv6 / UDP) |
 
 ## 数据路径
 
@@ -19,7 +19,7 @@ VM → vhost-user → VPP classify(UDP/67) → memif master
   → S2M ring → VPP → vhost → VM
 ```
 
-控制面：`VppMemifHelper` + classify（Binary API）。
+控制面：`MemifMaster.CreateAsync` + classify（Binary API）。
 
 ### Session（TCP 荷载 / 隧道 / 清洗）
 

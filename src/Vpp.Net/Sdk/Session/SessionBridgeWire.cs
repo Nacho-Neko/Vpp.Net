@@ -34,10 +34,7 @@ internal static class SessionBridgeWire
     }
 
     public static byte[] EncodeHello(string appName)
-    {
-        var nameBytes = Encoding.UTF8.GetBytes(appName);
-        return Encode(SessionBridgeMessageType.BridgeHello, nameBytes);
-    }
+        => Encode(SessionBridgeMessageType.BridgeHello, Encoding.UTF8.GetBytes(appName));
 
     public static byte[] EncodeWrite(ulong sessionId, ReadOnlySpan<byte> payload)
     {
@@ -117,11 +114,10 @@ internal static class SessionBridgeWire
             WriteIp4(payload[28..], original.Address);
             BinaryPrimitives.WriteUInt16BigEndian(payload[32..], (ushort)original.Port);
         }
-        return Encode(SessionBridgeMessageType.SessionOpened, payload.ToArray());
+        return Encode(SessionBridgeMessageType.SessionOpened, payload);
     }
 
-    private static IPAddress ReadIp4(ReadOnlySpan<byte> span) =>
-        new(span[..4].ToArray());
+    private static IPAddress ReadIp4(ReadOnlySpan<byte> span) => new(span[..4]);
 
     private static void WriteIp4(Span<byte> span, IPAddress address)
     {

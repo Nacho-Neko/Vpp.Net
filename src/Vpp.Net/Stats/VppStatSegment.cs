@@ -1,161 +1,139 @@
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using Vpp.Net.Sdk.Native;
 
 namespace Vpp.Net.Stats;
 
-[StructLayout(LayoutKind.Sequential)]
-public struct StatSegmentSharedHeader
-{
-    public long Version;
-    public IntPtr Base;
-    public long Epoch;
-    public long InProgress;
-    public IntPtr DirectoryVector;
-}
-
 /// <summary>
-/// VPP stat segment mmap 客户端(对齐 GoVPP statsclient;高频 counter 直读,不经 Binary API).
+/// VPP 的 stat segment:一段只读映射进来的共享内存,计数器直接从里面读,不经 Binary API.
+/// 里面的指针都是 VPP 进程里的地址,要先换成段内偏移(<see cref="Offset"/>)才能用.
 /// </summary>
-public sealed class VppStatSegment : IDisposable
+public sealed unsafe class VppStatSegment : IDisposable
 {
-    private readonly int _fd;
-    private readonly IntPtr _base;
-    private readonly nuint _length;
-    private GCHandle? _pin;
+    public const string DefaultSocketPath = "/run/vpp/stats.sock";
 
-    private unsafe VppStatSegment(int fd, IntPtr map, nuint length, GCHandle? pin = null)
+    /// <summary>vec_header_t 在向量数据前面占 8 字节,开头的 u32 是元素个数.</summary>
+    private const int VecHeaderSize = 8;
+
+    private readonly byte* _base;
+    private readonly nuint _length;
+    private readonly int _fd;
+    private GCHandle _pin;
+
+    private VppStatSegment(byte* map, nuint length, int fd, GCHandle pin = default)
     {
-        _fd = fd;
         _base = map;
         _length = length;
+        _fd = fd;
         _pin = pin;
     }
 
-    public static VppStatSegment Attach(string socketPath = StatSegmentSocket.DefaultSocketPath)
+    /// <summary>连上 stats socket,VPP 随第一条消息把这段内存的 fd 传过来(读法同 vpp-api/client/stat_client.c).</summary>
+    public static VppStatSegment Attach(string socketPath = DefaultSocketPath)
     {
-        var (fd, size) = StatSegmentSocket.ReceiveSegmentFd(socketPath);
-        var map = LibcInterop.Mmap(IntPtr.Zero, (nuint)size, LibcInterop.PROT_READ, LibcInterop.MAP_SHARED, fd, 0);
-        if (map == new IntPtr(-1))
+        int fd;
+        using (var socket = new Socket(AddressFamily.Unix, SocketType.Seqpacket, ProtocolType.Unspecified))
         {
-            LibcInterop.Close(fd);
-            throw new VppLibcException("mmap(stat segment)", Marshal.GetLastPInvokeError());
+            socket.Connect(new UnixDomainSocketEndPoint(socketPath));
+            fd = UnixScmRights.Receive(socket, stackalloc byte[64]);
         }
-        return new VppStatSegment(fd, map, (nuint)size);
+
+        if (fd < 0)
+            throw new IOException($"VPP sent no stat segment fd on {socketPath}");
+
+        var size = Libc.Lseek(fd, 0, Libc.SeekEnd);
+        var map = size < 0 ? Libc.MapFailed : Libc.Mmap(null, (nuint)size, Libc.ProtRead, Libc.MapShared, fd, 0);
+        if (map == Libc.MapFailed)
+        {
+            var error = Libc.Error(size < 0 ? "lseek" : "mmap");
+            Libc.Close(fd);
+            throw error;
+        }
+
+        return new VppStatSegment((byte*)map, (nuint)size, fd);
     }
 
+    /// <summary>把一块自己拼的内存当成 segment 读;测试用.</summary>
     public static VppStatSegment AttachFromBuffer(byte[] buffer)
     {
         var pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
-        return new VppStatSegment(-1, pin.AddrOfPinnedObject(), (nuint)buffer.Length, pin);
+        return new VppStatSegment((byte*)pin.AddrOfPinnedObject(), (nuint)buffer.Length, fd: -1, pin);
     }
 
-    private unsafe long ReadHeaderField(int index)
-        => Volatile.Read(ref ((long*)_base)[index]);
+    /// <summary>
+    /// 段开头的 vlib_stats_shared_header_t(vlib/stats/shared.h),五个 8 字节的字段:
+    /// 0 version,1 base,2 epoch,3 in_progress,4 directory_vector.
+    /// </summary>
+    private long Header(int field) => Volatile.Read(ref ((long*)_base)[field]);
 
-    public long Version => ReadHeaderField(0);
-    public long VppBase => ReadHeaderField(1);
-    public long Epoch => ReadHeaderField(2);
-    public long InProgress => ReadHeaderField(3);
-    public long DirectoryVectorRaw => ReadHeaderField(4);
+    /// <summary>目录每变一次加一;变了之后按名字查到的下标都要重查.</summary>
+    public long Epoch => Header(2);
 
-    public long AdjustPointer(long absPtr)
+    /// <summary>目录里有多少项.</summary>
+    public uint EntryCount => Offset(Header(4)) is >= 0 and var directory ? VecLength(directory) : 0;
+
+    /// <summary>目录的第 <paramref name="index"/> 项(vlib_stats_entry_t).</summary>
+    public StatSegmentEntry ReadEntry(uint index)
     {
-        var offset = absPtr - VppBase;
-        return offset > 0 && (nuint)offset < _length ? offset : -1;
+        var directory = Offset(Header(4));
+        if (directory < 0)
+            throw new InvalidOperationException("stat segment has no directory");
+        return *(StatSegmentEntry*)At(directory + (long)index * sizeof(StatSegmentEntry), sizeof(StatSegmentEntry));
     }
 
-    public long Adjust(long absPtr) => AdjustPointer(absPtr);
-
-    public nuint MappedLength => _length;
-
-    public uint ReadVecLengthAtDataOffset(long dataElementOffset)
-    {
-        if (dataElementOffset < StatSegmentDirectory.VecHeaderSize)
-            return 0;
-        return ReadUInt32AtOffset(dataElementOffset - StatSegmentDirectory.VecHeaderSize);
-    }
-
-    public unsafe StatSegmentEntry ReadEntryAtDirectoryOffset(long directoryDataOffset, uint index)
-    {
-        var off = directoryDataOffset + (long)index * StatSegmentDirectory.EntrySize;
-        if (off < 0 || (nuint)(off + StatSegmentDirectory.EntrySize) > _length)
-            throw new ArgumentOutOfRangeException(nameof(index));
-        return *(StatSegmentEntry*)((byte*)_base + off);
-    }
-
-    public StatSegmentEntry ReadEntryByDirectoryIndex(
-        IReadOnlyDictionary<string, StatDirectoryItem> directory,
-        uint index)
-    {
-        var dirOff = AdjustPointer(DirectoryVectorRaw);
-        if (dirOff < 0)
-            throw new InvalidOperationException("directory_vector invalid");
-        return ReadEntryAtDirectoryOffset(dirOff, index);
-    }
-
-    public unsafe uint ReadUInt32AtOffset(long offset)
-    {
-        if (offset < 0 || (nuint)(offset + 4) > _length)
-            throw new ArgumentOutOfRangeException(nameof(offset));
-        return Volatile.Read(ref *(uint*)((byte*)_base + offset));
-    }
-
-    public unsafe long ReadInt64AtOffset(long offset)
-    {
-        if (offset < 0 || (nuint)(offset + 8) > _length)
-            throw new ArgumentOutOfRangeException(nameof(offset));
-        return Volatile.Read(ref *(long*)((byte*)_base + offset));
-    }
-
-    public unsafe ulong ReadUInt64AtOffset(long offset)
-        => (ulong)ReadInt64AtOffset(offset);
-
-    public unsafe long ReadPointerAtOffset(long offset)
-        => ReadInt64AtOffset(offset);
-
-    public (ulong Packets, ulong Bytes) ReadVlibCounterAt(long countersDataOffset, uint columnIndex)
-    {
-        var off = countersDataOffset + (long)columnIndex * 16;
-        return ((ulong)ReadUInt64AtOffset(off), (ulong)ReadUInt64AtOffset(off + 8));
-    }
-
-    public unsafe byte[] ReadFixedBytesAtOffset(long offset, int length)
-    {
-        if (offset < 0 || length < 0 || (nuint)(offset + length) > _length)
-            throw new ArgumentOutOfRangeException(nameof(offset));
-        var slice = new byte[length];
-        new ReadOnlySpan<byte>((byte*)_base + offset, length).CopyTo(slice);
-        return slice;
-    }
-
+    /// <summary>
+    /// VPP 改目录时会置 in_progress 并在改完后推进 epoch:读之前之后各看一次,中间变过就重读.
+    /// </summary>
     public T OptimisticRead<T>(Func<VppStatSegment, T> read, int maxRetries = 64)
     {
         for (var attempt = 0; attempt < maxRetries; attempt++)
         {
-            var e1 = Epoch;
-            if (InProgress != 0)
+            var before = Epoch;
+            if (Header(3) != 0)
             {
                 Thread.SpinWait(64);
                 continue;
             }
+
             var value = read(this);
-            // 数据读取不得与二次 epoch 检查重排,否则可能读到撕裂数据仍通过校验
+            // 读数据不能被重排到第二次看 epoch 之后,否则读到撕裂的数据也能通过检查.
             Interlocked.MemoryBarrier();
-            var e2 = Epoch;
-            if (e1 == e2 && InProgress == 0)
+            if (before == Epoch && Header(3) == 0)
                 return value;
         }
+
         throw new TimeoutException("VPP stat segment: epoch kept changing (writer contention)");
     }
 
     public void Dispose()
     {
-        var bufferMode = _pin is { IsAllocated: true };
-        if (bufferMode)
-            _pin!.Value.Free();
-        _pin = null;
-        if (!bufferMode && _base != IntPtr.Zero && _base != new IntPtr(-1))
-            LibcInterop.Munmap(_base, _length);
+        if (_pin.IsAllocated)
+            _pin.Free();
+        else
+            Libc.Munmap(_base, _length);
         if (_fd >= 0)
-            LibcInterop.Close(_fd);
+            Libc.Close(_fd);
     }
+
+    /// <summary>VPP 进程里的地址换成段内偏移;不在段内(包括空指针)给 -1.</summary>
+    internal long Offset(long address)
+    {
+        var offset = address - Header(1);
+        return offset > 0 && (nuint)offset < _length ? offset : -1;
+    }
+
+    /// <summary>偏移处那个向量有多少个元素.</summary>
+    internal uint VecLength(long offset)
+        => offset < VecHeaderSize ? 0 : Volatile.Read(ref *(uint*)At(offset - VecHeaderSize, sizeof(uint)));
+
+    internal long ReadInt64(long offset) => Volatile.Read(ref *(long*)At(offset, sizeof(long)));
+
+    internal ulong ReadUInt64(long offset) => (ulong)ReadInt64(offset);
+
+    internal ReadOnlySpan<byte> Bytes(long offset, int length) => new(At(offset, length), length);
+
+    private byte* At(long offset, int length)
+        => offset < 0 || (nuint)(offset + length) > _length
+            ? throw new ArgumentOutOfRangeException(nameof(offset))
+            : _base + offset;
 }

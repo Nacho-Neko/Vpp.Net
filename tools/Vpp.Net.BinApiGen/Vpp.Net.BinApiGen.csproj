@@ -1,13 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <Description>Scaffolds Vpp.Net DTO files from VPP's *.api.json and *.api_types.h.</Description>
     <OutputType>Exe</OutputType>
     <RootNamespace>Vpp.Net.BinApiGen</RootNamespace>
     <AssemblyName>vpp-binapi-gen</AssemblyName>
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="..\..\src\Vpp.Net\Vpp.Net.csproj" />
-  </ItemGroup>
 
 </Project>

@@ -36,12 +36,6 @@ public enum MemifInterfaceMode : byte
     PuntInject = 2,
 }
 
-public enum MemifRingDirection : byte
-{
-    SlaveToMaster = 0,
-    MasterToSlave = 1,
-}
-
 [Flags]
 public enum MemifAddRingFlags : ushort
 {

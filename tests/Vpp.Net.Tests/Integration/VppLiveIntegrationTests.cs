@@ -1,5 +1,4 @@
-using Vpp.Net.BinApi.Handwritten;
-using Vpp.Net.Core;
+using Vpp.Net.Api;
 using Vpp.Net.Stats;
 
 namespace Vpp.Net.Tests.Integration;
@@ -8,14 +7,13 @@ namespace Vpp.Net.Tests.Integration;
 public sealed class VppLiveIntegrationTests
 {
     private static readonly byte[] Ip4SrcClassifyMask =
-        VppApiHelper.ParseHexMask("00000000000000000000ffffffff0000");
+        Convert.FromHexString("00000000000000000000ffffffff0000");
 
     [VppLiveFact]
     public async Task Connect_show_version_succeeds()
     {
         await using var session = await VppLiveSession.ConnectAsync();
-        var reply = await session.Connection.InvokeAsync<ShowVersion, ShowVersionReply>(new ShowVersion());
-        Assert.Equal(0, reply.Response);
+        var reply = await session.Connection.InvokeAsync(new ShowVersion());
         Assert.Contains("vpe", reply.Program, StringComparison.OrdinalIgnoreCase);
         Assert.False(string.IsNullOrWhiteSpace(reply.Version));
     }
@@ -49,7 +47,7 @@ public sealed class VppLiveIntegrationTests
         await session.AddIp4Async(swIfIndex, 1, 2, 3, 4);
 
         var tableIndex = await session.CreateClassifyTableAsync(Ip4SrcClassifyMask);
-        var match = VppApiHelper.BuildIp4SrcClassifyMatchVector(1, 2, 3, 4);
+        var match = VppLiveSession.Ip4SourceMatch(1, 2, 3, 4);
         await session.AddClassifySessionAsync(tableIndex, match);
         await session.AttachClassifyIp4TableAsync(swIfIndex, tableIndex);
     }
@@ -78,7 +76,7 @@ public sealed class VppLiveIntegrationTests
         var (swIfIndex, destIp) = session.CreateTapPair(tapId: 11, subnetOctet);
 
         var tableIndex = await session.CreateClassifyTableAsync(Ip4SrcClassifyMask);
-        var match = VppApiHelper.BuildIp4SrcClassifyMatchVector(192, 168, subnetOctet, 1);
+        var match = VppLiveSession.Ip4SourceMatch(192, 168, subnetOctet, 1);
         await session.AddClassifySessionAsync(tableIndex, match);
         await session.AttachClassifyIp4TableAsync(swIfIndex, tableIndex);
 
@@ -110,7 +108,7 @@ public sealed class VppLiveIntegrationTests
 
         var (tapSwIfIndex, destIp) = session.CreateTapPair(tapId: 12, subnetOctet);
         var tableIndex = await session.CreateClassifyTableAsync(Ip4SrcClassifyMask);
-        var match = VppApiHelper.BuildIp4SrcClassifyMatchVector(192, 168, subnetOctet, 1);
+        var match = VppLiveSession.Ip4SourceMatch(192, 168, subnetOctet, 1);
         await session.AddClassifySessionAsync(tableIndex, match);
         await session.AttachClassifyIp4TableAsync(tapSwIfIndex, tableIndex);
 
@@ -227,42 +225,6 @@ public sealed class VppLiveIntegrationTests
         var routes = await session.DumpIp4RoutesAsync();
         Assert.Contains(
             routes,
-            r => r.PrefixA == 172 && r.PrefixB == 16 && r.PrefixC == 66 && r.PrefixLen == 24);
-    }
-
-    [VppLiveFact]
-    public async Task Overlay_ingress_table5_vni_classify_on_underlay()
-    {
-        const uint vni = 10001;
-        await using var session = await VppLiveSession.ConnectAsync();
-
-        var (underlaySwIf, _) = session.CreateTapPair(tapId: 20, subnetOctet: 120);
-        var localLoop = await session.CreateLoopbackAsync();
-        await session.AdminUpAsync(localLoop);
-        await session.AddIp4Async(localLoop, 10, 255, 0, 10);
-
-        var vpcSwIf = await session.CreateVxlanTunnelAsync(
-            10, 255, 0, 10,
-            10, 255, 0, 20,
-            vni);
-        await session.AdminUpAsync(vpcSwIf);
-
-        var tableIndex = await session.CreateOverlayIngressTableAsync();
-        await session.AddOverlayIngressVniRuleAsync(tableIndex, vni);
-        await session.AttachOverlayIngressToUnderlayAsync(underlaySwIf, tableIndex);
-
-        Assert.Equal(VppOverlayIngress.LogicalTableId, 5u);
-
-        var classifyOut = VppLiveSession.ReadClassifyTableVerboseViaCli(tableIndex);
-        Assert.Contains("skip 2", classifyOut, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("match 1", classifyOut, StringComparison.OrdinalIgnoreCase);
-
-        var inAclOut = VppLiveSession.ReadInAclViaCli();
-        Assert.Contains(underlaySwIf.ToString(), inAclOut, StringComparison.Ordinal);
-        Assert.Contains(tableIndex.ToString(), inAclOut, StringComparison.Ordinal);
-
-        var vxlanOut = VppLiveSession.ReadVxlanTunnelViaCli();
-        Assert.Contains(vni.ToString(), vxlanOut, StringComparison.Ordinal);
-        Assert.Contains("10.255.0.10", vxlanOut, StringComparison.Ordinal);
+            r => r.Prefix == Prefix.Parse("172.16.66.0/24"));
     }
 }

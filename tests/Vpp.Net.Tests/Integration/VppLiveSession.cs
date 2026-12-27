@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-using Vpp.Net.BinApi.Handwritten;
-using Vpp.Net.Core;
+using System.Net;
+using Vpp.Net.Api;
 using Vpp.Net.Stats;
 
 namespace Vpp.Net.Tests.Integration;
@@ -10,15 +10,12 @@ internal sealed class VppLiveSession : IAsyncDisposable
 {
     private readonly List<uint> _loopbacks = [];
     private readonly List<(string TapName, string HostIfName)> _taps = [];
-    private readonly List<(uint SwIfIndex, uint TableIndex)> _classifyAttachments = [];
-    private readonly List<uint> _classifyTableIndices = [];
+    private readonly List<uint> _classifyAttachments = [];
+    private readonly List<uint> _classifyTables = [];
     private readonly List<VxlanAddDelTunnelV3> _vxlanTunnels = [];
-    private readonly List<byte[]> _routes = [];
+    private readonly List<IpRoute> _routes = [];
     private readonly List<uint> _vhostInterfaces = [];
-    private uint? _overlayTableIndex;
-    private (uint SwIfIndex, uint TableIndex)? _overlayUnderlayAttach;
     private uint? _bridgeDomainId;
-    private uint? _classifyTableIndex;
 
     public VppConnection Connection { get; }
 
@@ -87,97 +84,52 @@ internal sealed class VppLiveSession : IAsyncDisposable
 
     public async Task<uint> CreateLoopbackAsync()
     {
-        var reply = await Connection.InvokeAsync<CreateLoopback, CreateLoopbackReply>(
-            new CreateLoopback());
-        Assert.Equal(0, reply.Response);
+        var reply = await Connection.InvokeAsync(new CreateLoopback());
         _loopbacks.Add(reply.SwIfIndex);
         return reply.SwIfIndex;
     }
 
-    public async Task AdminUpAsync(uint swIfIndex)
-    {
-        var reply = await Connection.InvokeAsync<SwInterfaceSetFlags, SwInterfaceSetFlagsReply>(
-            new SwInterfaceSetFlags
-            {
-                SwIfIndex = swIfIndex,
-                Flags = VppConstants.IfStatusAdminUp,
-            });
-        Assert.Equal(0, reply.Response);
-    }
+    public Task AdminUpAsync(uint swIfIndex)
+        => Connection.InvokeAsync(new SwInterfaceSetFlags { SwIfIndex = swIfIndex, Flags = IfStatusFlags.AdminUp });
 
-    public async Task AddIp4Async(uint swIfIndex, byte a, byte b, byte c, byte d, byte prefixLen = 32)
-    {
-        var reply = await Connection.InvokeAsync<SwInterfaceAddDelAddress, SwInterfaceAddDelAddressReply>(
-            new SwInterfaceAddDelAddress
-            {
-                SwIfIndex = swIfIndex,
-                Prefix = VppApiHelper.BuildIp4Prefix(a, b, c, d, prefixLen),
-            });
-        Assert.Equal(0, reply.Response);
-    }
+    public Task AddIp4Async(uint swIfIndex, byte a, byte b, byte c, byte d, byte prefixLen = 32)
+        => Connection.InvokeAsync(new SwInterfaceAddDelAddress
+        {
+            SwIfIndex = swIfIndex,
+            IsAdd = true,
+            Prefix = Prefix.Parse($"{a}.{b}.{c}.{d}/{prefixLen}"),
+        });
 
     public async Task CreateBridgeDomainAsync(uint bdId)
     {
-        var reply = await Connection.InvokeAsync<BridgeDomainAddDel, BridgeDomainAddDelReply>(
-            new BridgeDomainAddDel { BdId = bdId, IsAdd = true });
-        Assert.Equal(0, reply.Response);
+        await Connection.InvokeAsync(new BridgeDomainAddDelV2 { BdId = bdId, Flood = true, UuFlood = true, Forward = true, Learn = true });
         _bridgeDomainId = bdId;
     }
 
-    public async Task AttachToBridgeAsync(uint swIfIndex, uint bdId)
-    {
-        var reply = await Connection.InvokeAsync<SwInterfaceSetL2Bridge, SwInterfaceSetL2BridgeReply>(
-            new SwInterfaceSetL2Bridge
-            {
-                RxSwIfIndex = swIfIndex,
-                BdId = bdId,
-                PortType = VppConstants.L2PortTypeNormal,
-                Enable = true,
-            });
-        Assert.Equal(0, reply.Response);
-    }
+    public Task AttachToBridgeAsync(uint swIfIndex, uint bdId)
+        => Connection.InvokeAsync(new SwInterfaceSetL2Bridge { RxSwIfIndex = swIfIndex, BdId = bdId, PortType = L2PortType.Normal });
 
     public async Task<uint> CreateClassifyTableAsync(byte[] mask)
     {
-        var reply = await Connection.InvokeAsync<ClassifyAddDelTable, ClassifyAddDelTableReply>(
-            new ClassifyAddDelTable
-            {
-                IsAdd = true,
-                SkipNVectors = 1,
-                MatchNVectors = 1,
-                MissNextIndex = 0,
-                Mask = mask,
-            });
-        Assert.Equal(0, reply.Response);
-        _classifyTableIndices.Add(reply.NewTableIndex);
-        _classifyTableIndex = reply.NewTableIndex;
+        // miss_next_index 0 = 没匹配上的丢掉.
+        var reply = await Connection.InvokeAsync(
+            new ClassifyAddDelTable { IsAdd = true, SkipNVectors = 1, MatchNVectors = 1, MissNextIndex = 0, Mask = mask });
+        _classifyTables.Add(reply.NewTableIndex);
         return reply.NewTableIndex;
     }
 
-    public async Task AddClassifySessionAsync(uint tableIndex, byte[] matchVector, uint skipNVectors = 1)
-    {
-        var reply = await Connection.InvokeAsync<ClassifyAddDelSession, ClassifyAddDelSessionReply>(
-            new ClassifyAddDelSession
-            {
-                IsAdd = true,
-                TableIndex = tableIndex,
-                HitNextIndex = VppConstants.InvalidIndex,
-                Match = VppApiHelper.BuildClassifySessionMatch(matchVector, skipNVectors),
-            });
-        Assert.Equal(0, reply.Response);
-    }
+    /// <summary>match 要把表跳过的向量也占上位,每个 16 字节.</summary>
+    public Task AddClassifySessionAsync(uint tableIndex, byte[] matchVector, uint skipNVectors = 1)
+        => Connection.InvokeAsync(
+            new ClassifyAddDelSession { IsAdd = true, TableIndex = tableIndex, Match = [.. new byte[skipNVectors * 16], .. matchVector] });
+
+    /// <summary>跳过第一个向量后,IPv4 源地址在下一个向量的第 10-13 字节.</summary>
+    public static byte[] Ip4SourceMatch(byte a, byte b, byte c, byte d) => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d, 0, 0];
 
     public async Task AttachClassifyIp4TableAsync(uint swIfIndex, uint tableIndex)
     {
-        var reply = await Connection.InvokeAsync<ClassifySetInterfaceIpTable, ClassifySetInterfaceIpTableReply>(
-            new ClassifySetInterfaceIpTable
-            {
-                IsIpv6 = false,
-                SwIfIndex = swIfIndex,
-                TableIndex = tableIndex,
-            });
-        Assert.Equal(0, reply.Response);
-        _classifyAttachments.Add((swIfIndex, tableIndex));
+        await Connection.InvokeAsync(new ClassifySetInterfaceIpTable { SwIfIndex = swIfIndex, TableIndex = tableIndex });
+        _classifyAttachments.Add(swIfIndex);
     }
 
     public async Task<uint> CreateVxlanTunnelAsync(
@@ -192,24 +144,18 @@ internal sealed class VppLiveSession : IAsyncDisposable
         uint vni,
         bool isL3 = false)
     {
-        var request = new VxlanAddDelTunnelV3
+        var tunnel = new VxlanAddDelTunnelV3
         {
-            IsAdd = true,
-            SrcAddress = VppWireTypes.EncodeIp4Address(localA, localB, localC, localD),
-            DstAddress = VppWireTypes.EncodeIp4Address(remoteA, remoteB, remoteC, remoteD),
+            SrcAddress = Address.Parse($"{localA}.{localB}.{localC}.{localD}"),
+            DstAddress = Address.Parse($"{remoteA}.{remoteB}.{remoteC}.{remoteD}"),
+            DstPort = 4789,
+            McastSwIfIndex = uint.MaxValue,
+            DecapNextIndex = uint.MaxValue,
             Vni = vni,
             IsL3 = isL3,
         };
-        var reply = await Connection.InvokeAsync<VxlanAddDelTunnelV3, VxlanAddDelTunnelV3Reply>(request);
-        Assert.Equal(0, reply.Response);
-        _vxlanTunnels.Add(new VxlanAddDelTunnelV3
-        {
-            IsAdd = false,
-            SrcAddress = request.SrcAddress,
-            DstAddress = request.DstAddress,
-            Vni = vni,
-            IsL3 = isL3,
-        });
+        var reply = await Connection.InvokeAsync(tunnel);
+        _vxlanTunnels.Add(tunnel);
         return reply.SwIfIndex;
     }
 
@@ -225,13 +171,27 @@ internal sealed class VppLiveSession : IAsyncDisposable
         byte nhC,
         byte nhD)
     {
-        var nh = new byte[] { nhA, nhB, nhC, nhD };
-        var route = VppWireTypes.EncodeIpRoute(
-            dstA, dstB, dstC, dstD, prefixLen,
-            VppWireTypes.EncodeFibPathViaInterface(viaSwIfIndex, nh));
-        var reply = await Connection.InvokeAsync<IpRouteAddDel, IpRouteAddDelReply>(
-            new IpRouteAddDel { IsAdd = true, Route = route });
-        Assert.Equal(0, reply.Response);
+        var route = new IpRoute
+        {
+            StatsIndex = uint.MaxValue,
+            Prefix = Prefix.Parse($"{dstA}.{dstB}.{dstC}.{dstD}/{prefixLen}"),
+            Paths =
+            [
+                new FibPath
+                {
+                    SwIfIndex = viaSwIfIndex,
+                    Weight = 1,
+                    Type = FibPathType.Normal,
+                    Proto = FibPathNhProto.Ip4,
+                    Nh = new FibPathNh
+                    {
+                        Address = (Ip4Address)IPAddress.Parse($"{nhA}.{nhB}.{nhC}.{nhD}"),
+                        ClassifyTableIndex = uint.MaxValue,
+                    },
+                },
+            ],
+        };
+        await Connection.InvokeAsync(new IpRouteAddDel { Route = route });
         _routes.Add(route);
     }
 
@@ -242,55 +202,14 @@ internal sealed class VppLiveSession : IAsyncDisposable
         if (File.Exists(sockPath))
             File.Delete(sockPath);
 
-        var reply = await Connection.InvokeAsync<CreateVhostUserIf, CreateVhostUserIfReply>(
-            new CreateVhostUserIf
-            {
-                IsServer = true,
-                SockFilename = sockPath,
-                Tag = name,
-            });
-        Assert.Equal(0, reply.Response);
+        var reply = await Connection.InvokeAsync(
+            new CreateVhostUserIfV2 { IsServer = true, SockFilename = sockPath, DisableMrgRxbuf = true, Tag = name });
         _vhostInterfaces.Add(reply.SwIfIndex);
         return reply.SwIfIndex;
     }
 
-    public async Task<uint> CreateOverlayIngressTableAsync()
-    {
-        var reply = await Connection.InvokeAsync<ClassifyAddDelTable, ClassifyAddDelTableReply>(
-            new ClassifyAddDelTable
-            {
-                IsAdd = true,
-                SkipNVectors = VppOverlayIngress.SkipNVectors,
-                MatchNVectors = VppOverlayIngress.MatchNVectors,
-                Mask = VppOverlayIngress.VniMatchMask,
-            });
-        Assert.Equal(0, reply.Response);
-        _overlayTableIndex = reply.NewTableIndex;
-        _classifyTableIndices.Add(reply.NewTableIndex);
-        return reply.NewTableIndex;
-    }
-
-    public async Task AddOverlayIngressVniRuleAsync(uint tableIndex, uint vni)
-    {
-        var match = VppOverlayIngress.BuildVniMatchVector(vni);
-        await AddClassifySessionAsync(tableIndex, match, VppOverlayIngress.SkipNVectors);
-    }
-
-    public async Task AttachOverlayIngressToUnderlayAsync(uint underlaySwIfIndex, uint tableIndex)
-    {
-        var reply = await Connection.InvokeAsync<InputAclSetInterface, InputAclSetInterfaceReply>(
-            new InputAclSetInterface
-            {
-                SwIfIndex = underlaySwIfIndex,
-                L2TableIndex = tableIndex,
-                IsAdd = true,
-            });
-        Assert.Equal(0, reply.Response);
-        _overlayUnderlayAttach = (underlaySwIfIndex, tableIndex);
-    }
-
-    public async Task<IReadOnlyList<IpRouteEntry>> DumpIp4RoutesAsync(uint tableId = 0)
-        => await VppApiHelper.DumpIp4RoutesAsync(Connection, tableId);
+    public async Task<List<IpRoute>> DumpIp4RoutesAsync(uint tableId = 0)
+        => await Connection.DumpAsync(new IpRouteDump { Table = new IpTable { TableId = tableId } }).Select(d => d.Route).ToListAsync();
 
     public static string ReadInAclViaCli()
     {
@@ -350,7 +269,7 @@ internal sealed class VppLiveSession : IAsyncDisposable
         var dir = StatSegmentDirectory.BuildIndex(seg);
         if (!dir.TryGetValue(counterPath, out var item))
             return (0, 0);
-        return StatSegmentReaders.ReadCombinedCounterSum(seg, dir, item.Index, swIfIndex);
+        return StatSegmentReaders.ReadCombinedCounterSum(seg, item.Index, swIfIndex);
     }
 
     public static (ulong Before, ulong After) ObserveCombinedCounterDelta(
@@ -364,10 +283,10 @@ internal sealed class VppLiveSession : IAsyncDisposable
         if (!dir.TryGetValue(counterPath, out var item))
             return (0, 0);
 
-        var before = StatSegmentReaders.ReadCombinedCounterSum(seg, dir, item.Index, swIfIndex);
+        var before = StatSegmentReaders.ReadCombinedCounterSum(seg, item.Index, swIfIndex);
         traffic();
         Thread.Sleep(settleMs);
-        var after = StatSegmentReaders.ReadCombinedCounterSum(seg, dir, item.Index, swIfIndex);
+        var after = StatSegmentReaders.ReadCombinedCounterSum(seg, item.Index, swIfIndex);
         return (before.Packets, after.Packets);
     }
 
@@ -457,159 +376,41 @@ internal sealed class VppLiveSession : IAsyncDisposable
         }
     }
 
-    private async Task DetachClassifyIp4TableAsync(uint swIfIndex)
+    /// <summary>尽力把建过的东西都拆掉,拆不掉的不管:一个没拆掉不该挡住后面的.</summary>
+    private async Task UndoAsync(Func<Task> undo)
     {
-        await Connection.InvokeAsync<ClassifySetInterfaceIpTable, ClassifySetInterfaceIpTableReply>(
-            new ClassifySetInterfaceIpTable
-            {
-                IsIpv6 = false,
-                SwIfIndex = swIfIndex,
-                TableIndex = VppConstants.InvalidIndex,
-            });
+        try { await undo(); }
+        catch { /* best effort */ }
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_overlayUnderlayAttach is (uint underlaySwIf, uint overlayTable))
+        foreach (var swIfIndex in _classifyAttachments)
+            await UndoAsync(() => Connection.InvokeAsync(new ClassifySetInterfaceIpTable { SwIfIndex = swIfIndex, TableIndex = uint.MaxValue }));
+        foreach (var tableIndex in _classifyTables)
+            await UndoAsync(() => Connection.InvokeAsync(new ClassifyAddDelTable { IsAdd = false, DelChain = true, TableIndex = tableIndex }));
+        foreach (var tunnel in _vxlanTunnels)
+            await UndoAsync(() => Connection.InvokeAsync(tunnel with { IsAdd = false }));
+        foreach (var route in _routes)
+            await UndoAsync(() => Connection.InvokeAsync(new IpRouteAddDel { IsAdd = false, Route = route }));
+
+        if (_bridgeDomainId is { } bdId)
         {
-            try
-            {
-                await Connection.InvokeAsync<InputAclSetInterface, InputAclSetInterfaceReply>(
-                    new InputAclSetInterface
-                    {
-                        SwIfIndex = underlaySwIf,
-                        L2TableIndex = overlayTable,
-                        IsAdd = false,
-                    });
-            }
-            catch { /* best effort */ }
+            foreach (var swIfIndex in _loopbacks)
+                await UndoAsync(() => Connection.InvokeAsync(new SwInterfaceSetL2Bridge { RxSwIfIndex = swIfIndex, BdId = bdId, Enable = false }));
+            await UndoAsync(() => Connection.InvokeAsync(new BridgeDomainAddDelV2 { BdId = bdId, IsAdd = false }));
         }
 
-        foreach (var (swIfIndex, _) in _classifyAttachments.ToArray())
-        {
-            try { await DetachClassifyIp4TableAsync(swIfIndex); }
-            catch { /* best effort */ }
-        }
+        foreach (var swIfIndex in _loopbacks)
+            await UndoAsync(() => Connection.InvokeAsync(new DeleteLoopback { SwIfIndex = swIfIndex }));
+        foreach (var swIfIndex in _vhostInterfaces)
+            await UndoAsync(() => Connection.InvokeAsync(new DeleteVhostUserIf { SwIfIndex = swIfIndex }));
 
-        foreach (var tableIndex in _classifyTableIndices.ToArray())
-        {
-            try
-            {
-                await Connection.InvokeAsync<ClassifyAddDelTable, ClassifyAddDelTableReply>(
-                    new ClassifyAddDelTable
-                    {
-                        IsAdd = false,
-                        TableIndex = tableIndex,
-                        DelChain = true,
-                        Mask = new byte[16],
-                    });
-            }
-            catch { /* best effort */ }
-        }
-
-        if (_classifyTableIndex is uint legacyTableIndex
-            && !_classifyTableIndices.Contains(legacyTableIndex))
-        {
-            try
-            {
-                await Connection.InvokeAsync<ClassifyAddDelTable, ClassifyAddDelTableReply>(
-                    new ClassifyAddDelTable
-                    {
-                        IsAdd = false,
-                        TableIndex = legacyTableIndex,
-                        DelChain = true,
-                        Mask = new byte[16],
-                    });
-            }
-            catch { /* best effort */ }
-        }
-
-        foreach (var tunnel in _vxlanTunnels.ToArray())
-        {
-            try
-            {
-                await Connection.InvokeAsync<VxlanAddDelTunnelV3, VxlanAddDelTunnelV3Reply>(tunnel);
-            }
-            catch { /* ignore */ }
-        }
-
-        foreach (var route in _routes.ToArray())
-        {
-            try
-            {
-                await Connection.InvokeAsync<IpRouteAddDel, IpRouteAddDelReply>(
-                    new IpRouteAddDel { IsAdd = false, Route = route });
-            }
-            catch { /* ignore */ }
-        }
-
-        if (_bridgeDomainId is uint bdId)
-        {
-            foreach (var swIfIndex in _loopbacks.ToArray())
-            {
-                try
-                {
-                    await Connection.InvokeAsync<SwInterfaceSetL2Bridge, SwInterfaceSetL2BridgeReply>(
-                        new SwInterfaceSetL2Bridge
-                        {
-                            RxSwIfIndex = swIfIndex,
-                            BdId = bdId,
-                            Enable = false,
-                        });
-                }
-                catch { /* ignore */ }
-            }
-
-            try
-            {
-                await Connection.InvokeAsync<BridgeDomainAddDel, BridgeDomainAddDelReply>(
-                    new BridgeDomainAddDel { BdId = bdId, IsAdd = false });
-            }
-            catch { /* ignore */ }
-        }
-
-        foreach (var swIfIndex in _loopbacks.ToArray())
-        {
-            try
-            {
-                await Connection.InvokeAsync<DeleteLoopback, DeleteLoopbackReply>(
-                    new DeleteLoopback { SwIfIndex = swIfIndex });
-            }
-            catch { /* ignore */ }
-        }
-
-        foreach (var vhostSwIf in _vhostInterfaces.ToArray())
-        {
-            try
-            {
-                await Connection.InvokeAsync<DeleteVhostUserIf, DeleteVhostUserIfReply>(
-                    new DeleteVhostUserIf { SwIfIndex = vhostSwIf });
-            }
-            catch { /* ignore */ }
-        }
-
-        foreach (var (tapName, hostIfName) in _taps.ToArray())
+        foreach (var (tapName, hostIfName) in _taps)
         {
             try { RunVppCtl($"delete tap {tapName}"); }
             catch { /* best effort */ }
             DeleteHostTapIfPresent(hostIfName);
-        }
-
-        if (_overlayTableIndex is uint overlayTableIndex
-            && !_classifyTableIndices.Contains(overlayTableIndex))
-        {
-            try
-            {
-                await Connection.InvokeAsync<ClassifyAddDelTable, ClassifyAddDelTableReply>(
-                    new ClassifyAddDelTable
-                    {
-                        IsAdd = false,
-                        TableIndex = overlayTableIndex,
-                        DelChain = true,
-                        Mask = new byte[16],
-                    });
-            }
-            catch { /* ignore */ }
         }
 
         await Connection.DisposeAsync();

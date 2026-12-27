@@ -1,63 +1,37 @@
-using System.Runtime.InteropServices;
-
 namespace Vpp.Net.Sdk.Native;
 
-/// <summary>将 memif region fd 映射为进程地址空间;生命周期由调用方管理.</summary>
+/// <summary>进程间共享的内存:memfd 建一块,映射进来;fd 传给对端(见 <see cref="UnixScmRights"/>),对端映射的是同一块.</summary>
 public static unsafe class NativeMmap
 {
-    public const int MapShared = 0x01;
-    public const int MapPrivate = 0x02;
-    public const int ProtRead = 0x1;
-    public const int ProtWrite = 0x2;
-
+    /// <summary>向上取到整页.</summary>
     public static long AlignMapLength(long length)
         => (long)NativeHeap.AlignUp((nuint)length, NativeHeap.SystemPageSize);
 
-    public static void* MapReadWrite(int fd, long length)
+    /// <summary>建一块 <paramref name="length"/> 字节(取整页)的匿名共享内存,返回它的 fd.</summary>
+    public static int CreateAnonymousRegion(long length)
     {
-        var mapSize = (nuint)AlignMapLength(length);
-        var ptr = mmap(null, mapSize, ProtRead | ProtWrite, MapShared, fd, 0);
-        if (ptr == MAP_FAILED)
-            throw new IOException($"mmap failed: {Marshal.GetLastWin32Error()}");
-        return ptr;
-    }
-
-    public static void Unmap(void* ptr, long length)
-    {
-        if (ptr is null)
-            return;
-        munmap(ptr, (nuint)AlignMapLength(length));
-    }
-
-    public static int CreateAnonymousRegion(long length, bool preferHugePages = false)
-    {
-        var mapSize = (long)NativeHeap.AlignUp((nuint)length, NativeHeap.SystemPageSize);
-        if (preferHugePages && (nuint)mapSize >= NativeHeap.SystemHugePageSize)
-            mapSize = (long)NativeHeap.AlignUp((nuint)mapSize, NativeHeap.SystemHugePageSize);
-
-        var fd = memfd_create("vpp.net.sdk", preferHugePages ? MfdHuge : 0u);
-        if (fd < 0 && preferHugePages)
-            fd = memfd_create("vpp.net.sdk", 0);
+        var fd = Libc.MemfdCreate("vpp.net.sdk", 0);
         if (fd < 0)
-            throw new IOException($"memfd_create failed: {Marshal.GetLastWin32Error()}");
-        if (ftruncate(fd, mapSize) != 0)
-            throw new IOException($"ftruncate failed: {Marshal.GetLastWin32Error()}");
+            throw Libc.Error("memfd_create");
+        if (Libc.Ftruncate(fd, AlignMapLength(length)) != 0)
+        {
+            var error = Libc.Error("ftruncate");
+            Libc.Close(fd);
+            throw error;
+        }
+
         return fd;
     }
 
-    private static void* MAP_FAILED => (void*)-1;
+    public static void* MapReadWrite(int fd, long length)
+    {
+        var address = Libc.Mmap(null, (nuint)AlignMapLength(length), Libc.ProtRead | Libc.ProtWrite, Libc.MapShared, fd, 0);
+        return address == Libc.MapFailed ? throw Libc.Error("mmap") : address;
+    }
 
-    [DllImport("libc", SetLastError = true)]
-    private static extern void* mmap(void* addr, nuint length, int prot, int flags, int fd, long offset);
-
-    [DllImport("libc", SetLastError = true)]
-    private static extern int munmap(void* addr, nuint length);
-
-    [DllImport("libc", SetLastError = true)]
-    private static extern int memfd_create([MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint flags);
-
-    [DllImport("libc", SetLastError = true)]
-    private static extern int ftruncate(int fd, long length);
-
-    private const uint MfdHuge = 0x0004;
+    public static void Unmap(void* address, long length)
+    {
+        if (address is not null)
+            Libc.Munmap(address, (nuint)AlignMapLength(length));
+    }
 }

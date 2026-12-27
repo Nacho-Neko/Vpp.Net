@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using Vpp.Net.Api;
-using Vpp.Net.Core;
 
 namespace Vpp.Net.Tests.Core;
 
@@ -11,7 +9,9 @@ public sealed class VppConnectionTests : IAsyncLifetime
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public async ValueTask InitializeAsync() => _connection = await VppConnection.ConnectAsync(_vpp.Path, cancellationToken: Ct);
+    public async ValueTask InitializeAsync()
+        => _connection = await VppConnection.ConnectAsync(
+            _vpp.Path, clientName: "tests", replyTimeout: TimeSpan.FromSeconds(5), cancellationToken: Ct);
 
     public async ValueTask DisposeAsync()
     {
@@ -22,13 +22,16 @@ public sealed class VppConnectionTests : IAsyncLifetime
     private async Task<List<uint>> DumpAsync(uint rows)
     {
         var got = new List<uint>();
-        await foreach (var row in _connection.DumpAsync<RowDump, RowDetails>(new RowDump { Value = rows }, Ct))
+        await foreach (var row in _connection.DumpAsync(new RowDump { Value = rows }, Ct))
             got.Add(row.Value);
         return got;
     }
 
     private async Task<uint> EchoAsync(uint value, CancellationToken ct)
-        => (await _connection.InvokeAsync<Echo, EchoReply>(new Echo { Value = value }, ct)).Value;
+        => (await _connection.InvokeAsync(new Echo { Value = value }, ct)).Value;
+
+    [Fact]
+    public void Client_name_reaches_vpp() => Assert.Equal("tests", _vpp.ClientName);
 
     [Theory]
     [InlineData(0u)]
@@ -47,7 +50,7 @@ public sealed class VppConnectionTests : IAsyncLifetime
     {
         for (uint round = 0; round < 300; round++)
         {
-            await foreach (var row in _connection.DumpAsync<RowDump, RowDetails>(new RowDump { Value = 5 }, Ct))
+            await foreach (var row in _connection.DumpAsync(new RowDump { Value = 5 }, Ct))
             {
                 Assert.Equal(0u, row.Value);
                 break;
@@ -66,6 +69,22 @@ public sealed class VppConnectionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Request_vpp_accepts_completes_and_one_it_rejects_throws_its_retval()
+    {
+        await _connection.InvokeAsync(new Poke { Retval = 0 }, Ct);
+        var rejected = await Assert.ThrowsAsync<VppApiException>(() => _connection.InvokeAsync(new Poke { Retval = -68 }, Ct));
+        Assert.Equal(-68, rejected.Retval);
+        Assert.Equal(7u, await EchoAsync(7, Ct));
+    }
+
+    [Fact]
+    public async Task Message_vpp_does_not_know_is_refused_before_sending()
+    {
+        var unknown = await Assert.ThrowsAsync<UnknownVppMessageException>(() => _connection.InvokeAsync(new Missing(), Ct));
+        Assert.Equal("missing_00000000", unknown.Id);
+    }
+
+    [Fact]
     public async Task Cancelled_request_leaves_the_connection_usable()
     {
         _vpp.Silent = true;
@@ -81,10 +100,10 @@ public sealed class VppConnectionTests : IAsyncLifetime
     [Fact]
     public async Task Silence_ends_in_a_timeout_not_a_cancellation()
     {
-        const uint context = 1_000_000;
-        _connection.RegisterContext(context);
-        await Assert.ThrowsAsync<VppTimeoutException>(
-            () => _connection.ReceiveFrameAsync(context, TimeSpan.FromMilliseconds(50), Ct));
+        await using var vpp = new FakeVppServer { Silent = true };
+        await using var connection = await VppConnection.ConnectAsync(
+            vpp.Path, replyTimeout: TimeSpan.FromMilliseconds(50), cancellationToken: Ct);
+        await Assert.ThrowsAsync<VppTimeoutException>(() => connection.InvokeAsync(new Echo { Value = 1 }, Ct));
     }
 
     [Fact]
@@ -94,8 +113,8 @@ public sealed class VppConnectionTests : IAsyncLifetime
         var watch = Stopwatch.StartNew();
         var waiting = EchoAsync(1, Ct);
         _vpp.Drop();
-        await Assert.ThrowsAnyAsync<Exception>(() => waiting);
+        await Assert.ThrowsAsync<VppTransportException>(() => waiting);
         await Assert.ThrowsAsync<VppTransportException>(() => EchoAsync(2, Ct));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"{watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"{watch.Elapsed}");
     }
 }

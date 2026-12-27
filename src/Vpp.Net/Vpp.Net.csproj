@@ -1,11 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Pure managed VPP Binary API client for .NET (GoVPP-compatible socket transport).</Description>
+    <Description>Pure managed VPP client for .NET: Binary API, stats segment, memif.</Description>
     <RootNamespace>Vpp.Net</RootNamespace>
     <AssemblyName>Vpp.Net</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Vpp.Net.Generators\Vpp.Net.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Vpp.Net.Tests" />

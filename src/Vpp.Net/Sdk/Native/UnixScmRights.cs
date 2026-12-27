@@ -1,118 +1,47 @@
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 
 namespace Vpp.Net.Sdk.Native;
 
-/// <summary>Unix domain SCM_RIGHTS fd 传递(Linux).</summary>
+/// <summary>unix socket 上随一条消息传一个文件描述符(SCM_RIGHTS).</summary>
 internal static unsafe class UnixScmRights
 {
-    private const int CmsgSpace = 24;
+    /// <summary>CMSG_SPACE(sizeof(int)):16 字节的 cmsghdr 加一个 int,按 8 对齐.</summary>
+    private const int ControlBytes = 24;
 
-    public static unsafe int ReceiveSocketHandle(Socket socket, Span<byte> messageBuffer)
+    /// <summary>收一条消息;带了 fd 就返回它(归调用方关),没带返回 -1.</summary>
+    public static int Receive(Socket socket, Span<byte> message)
     {
-        fixed (byte* buf = messageBuffer)
+        fixed (byte* data = message)
         {
-            var iov = new Iovec { Base = buf, Length = (nuint)messageBuffer.Length };
-            var cmsg = stackalloc byte[CmsgSpace];
-            var msgh = new Msghdr
-            {
-                Name = null,
-                NameLen = 0,
-                Iov = &iov,
-                IovLen = 1,
-                Control = cmsg,
-                ControlLen = CmsgSpace,
-            };
+            var control = stackalloc byte[ControlBytes];
+            var iov = new Libc.Iovec { Base = data, Length = (nuint)message.Length };
+            var header = new Libc.Msghdr { Iov = &iov, IovLength = 1, Control = control, ControlLength = ControlBytes };
+            if (Libc.Recvmsg(socket.Handle, &header, 0) < 0)
+                throw Libc.Error("recvmsg");
 
-            var read = recvmsg(socket.Handle, &msgh, 0);
-            if (read < 0)
-                throw new IOException($"recvmsg failed: {Marshal.GetLastWin32Error()}");
-
-            return ParseFdFromControl(cmsg, msgh.ControlLen);
+            var cmsg = (Libc.Cmsghdr*)control;
+            return header.ControlLength >= (nuint)sizeof(Libc.Cmsghdr) && cmsg->Level == Libc.SolSocket && cmsg->Type == Libc.ScmRights
+                ? *(int*)(control + sizeof(Libc.Cmsghdr))
+                : -1;
         }
     }
 
-    public static unsafe void SendSocketHandle(Socket socket, ReadOnlySpan<byte> message, int fd)
+    public static void Send(Socket socket, ReadOnlySpan<byte> message, int fd)
     {
-        fixed (byte* buf = message)
+        fixed (byte* data = message)
         {
-            var iov = new Iovec { Base = buf, Length = (nuint)message.Length };
-            var cmsg = stackalloc byte[CmsgSpace];
-            BuildFdControl(cmsg, fd);
-            var msgh = new Msghdr
-            {
-                Name = null,
-                NameLen = 0,
-                Iov = &iov,
-                IovLen = 1,
-                Control = cmsg,
-                ControlLen = CmsgSpace,
-            };
+            var control = stackalloc byte[ControlBytes];
+            new Span<byte>(control, ControlBytes).Clear();
+            var cmsg = (Libc.Cmsghdr*)control;
+            cmsg->Length = (nuint)(sizeof(Libc.Cmsghdr) + sizeof(int));
+            cmsg->Level = Libc.SolSocket;
+            cmsg->Type = Libc.ScmRights;
+            *(int*)(control + sizeof(Libc.Cmsghdr)) = fd;
 
-            if (sendmsg(socket.Handle, &msgh, 0) < 0)
-                throw new IOException($"sendmsg failed: {Marshal.GetLastWin32Error()}");
+            var iov = new Libc.Iovec { Base = data, Length = (nuint)message.Length };
+            var header = new Libc.Msghdr { Iov = &iov, IovLength = 1, Control = control, ControlLength = ControlBytes };
+            if (Libc.Sendmsg(socket.Handle, &header, 0) < 0)
+                throw Libc.Error("sendmsg");
         }
-    }
-
-    private static unsafe int ParseFdFromControl(byte* control, nuint controlLen)
-    {
-        var cmsg = (Cmsghdr*)control;
-        if (controlLen < (nuint)sizeof(Cmsghdr) || cmsg->Level != SOL_SOCKET || cmsg->Type != SCM_RIGHTS)
-            return -1;
-        return *(int*)CmsgData(cmsg);
-    }
-
-    private static unsafe void BuildFdControl(byte* control, int fd)
-    {
-        var cmsg = (Cmsghdr*)control;
-        cmsg->Length = CmsgLen((nuint)sizeof(int));
-        cmsg->Level = SOL_SOCKET;
-        cmsg->Type = SCM_RIGHTS;
-        *(int*)CmsgData(cmsg) = fd;
-    }
-
-    private static unsafe byte* CmsgData(Cmsghdr* cmsg)
-        => (byte*)cmsg + CmsgAlign((nuint)sizeof(Cmsghdr));
-
-    private static nuint CmsgLen(nuint payload)
-        => CmsgAlign((nuint)sizeof(Cmsghdr)) + payload;
-
-    private static nuint CmsgAlign(nuint length)
-        => (length + (nuint)(sizeof(nuint)) - 1) & ~((nuint)(sizeof(nuint)) - 1);
-
-    private const int SOL_SOCKET = 1;
-    private const int SCM_RIGHTS = 0x01;
-
-    [DllImport("libc", SetLastError = true)]
-    private static unsafe extern nint recvmsg(nint socket, Msghdr* message, int flags);
-
-    [DllImport("libc", SetLastError = true)]
-    private static unsafe extern nint sendmsg(nint socket, Msghdr* message, int flags);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private unsafe struct Iovec
-    {
-        public byte* Base;
-        public nuint Length;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private unsafe struct Msghdr
-    {
-        public void* Name;
-        public nuint NameLen;
-        public Iovec* Iov;
-        public nuint IovLen;
-        public byte* Control;
-        public nuint ControlLen;
-        public int Flags;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Cmsghdr
-    {
-        public nuint Length;
-        public int Level;
-        public int Type;
     }
 }

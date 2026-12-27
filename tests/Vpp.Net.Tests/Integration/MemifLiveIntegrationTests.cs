@@ -1,7 +1,5 @@
 using System.Buffers.Binary;
 using Vpp.Net.Api;
-using Vpp.Net.BinApi.Handwritten;
-using Vpp.Net.Core;
 using Vpp.Net.Sdk.Memif;
 
 namespace Vpp.Net.Tests.Integration;
@@ -72,7 +70,7 @@ public sealed class MemifLiveIntegrationTests
                 Assert.Fail("slave did not receive any frame from VPP\n" + diag);
             }
             Assert.True(slots[0].Bytes.Length >= 14, "received frame shorter than Ethernet header");
-            memif.ReleaseRx(received, slots.AsSpan(0, received));
+            memif.ReleaseRx(received);
         }
         finally
         {
@@ -85,20 +83,19 @@ public sealed class MemifLiveIntegrationTests
         if (File.Exists(SocketPath))
             File.Delete(SocketPath);
         var options = new MemifMasterOptions(Id: id, SocketPath: SocketPath, RingEntries: 512, BufferSize: 2048, SocketId: id);
-        var (swIf, socketId, _) = await VppMemifHelper.CreateMasterAsync(conn, options);
-        return (swIf, socketId);
+        return await MemifMaster.CreateAsync(conn, options);
     }
 
     private static async Task CleanupMasterAsync(IVppConnection conn, uint swIfIndex, uint socketId)
     {
         try
         {
-            await conn.InvokeAsync<MemifDelete, RetvalReply>(new MemifDelete { SwIfIndex = swIfIndex });
+            await conn.InvokeAsync(new MemifDelete { SwIfIndex = swIfIndex });
         }
         catch { /* best effort */ }
         try
         {
-            await conn.InvokeAsync<MemifSocketFilenameAddDelV2, MemifSocketFilenameAddDelV2Reply>(
+            await conn.InvokeAsync(
                 new MemifSocketFilenameAddDelV2 { IsAdd = false, SocketId = socketId, SocketFilename = SocketPath });
         }
         catch { /* best effort */ }

@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text;
 using Vpp.Net.Sdk.Native;
 using Vpp.Net.Sdk.Packets;
@@ -97,7 +96,7 @@ public sealed class MemifSlaveSession : IAsyncDisposable
             var desc = MemifLayout.Descriptor((byte*)_m2sRing, slotIndex);
             var len = (int)Math.Min(desc->Length, (uint)_bufferSize);
             var ptr = _region!.Base + desc->Offset;
-            slots[count++] = new MemifRxSlot(ptr, len, slotIndex);
+            slots[count++] = new MemifRxSlot(ptr, len);
             cursor++;
         }
 
@@ -105,16 +104,18 @@ public sealed class MemifSlaveSession : IAsyncDisposable
         return count;
     }
 
-    /// <summary>按序释放 RX 槽(refill):重置描述符容量并推进 ring head,把缓冲重新 post 给 master.</summary>
-    public unsafe void ReleaseRx(int releasedCount, ReadOnlySpan<MemifRxSlot> slots)
+    /// <summary>
+    /// 把最早取出的 <paramref name="count"/> 个 RX 槽还给 master(refill):重置描述符容量并推进 ring head.
+    /// 只能按 <see cref="FillRxBatch"/> 给出的顺序还.
+    /// </summary>
+    public unsafe void ReleaseRx(int count)
     {
-        _ = slots; // 释放按 ring 顺序进行;槽参数仅为 API 对称保留
-        if (releasedCount <= 0)
+        if (count <= 0)
             return;
 
         var ring = (MemifRingHeader*)_m2sRing;
         var head = _rxHead;
-        for (var i = 0; i < releasedCount; i++)
+        for (var i = 0; i < count; i++)
         {
             var desc = MemifLayout.Descriptor((byte*)_m2sRing, head & _ringMask);
             // master 生产时把 desc->length 当作缓冲容量(memif device.c),refill 时必须回填
@@ -185,7 +186,7 @@ public sealed class MemifSlaveSession : IAsyncDisposable
         if (fd < 0)
             return;
         ulong one = 1;
-        _ = write(fd, &one, 8);
+        _ = Libc.Write(fd, &one, 8);
     }
 
     public ValueTask DisposeAsync()
@@ -265,7 +266,7 @@ public sealed class MemifSlaveSession : IAsyncDisposable
         }
         catch
         {
-            LibcClose(fd);
+            Libc.Close(fd);
             throw;
         }
 
@@ -328,7 +329,7 @@ public sealed class MemifSlaveSession : IAsyncDisposable
         BinaryPrimitives.WriteUInt16LittleEndian(msg, (ushort)MemifMsgType.AddRegion);
         BinaryPrimitives.WriteUInt16LittleEndian(msg[2..], 0); // region index 0(必须从 0 连续)
         BinaryPrimitives.WriteUInt64LittleEndian(msg[4..], size);
-        UnixScmRights.SendSocketHandle(_socket, msg, fd);
+        UnixScmRights.Send(_socket, msg, fd);
     }
 
     private void SendAddRing(ushort ringIndex, ushort regionIndex, uint offset, byte log2, bool s2m, int interruptFd)
@@ -344,7 +345,7 @@ public sealed class MemifSlaveSession : IAsyncDisposable
         msg[12] = log2;
         BinaryPrimitives.WriteUInt16LittleEndian(msg[13..], 0); // private_hdr_size
         // VPP master 要求 ADD_RING 必须附带中断 eventfd(即便轮询模式)
-        UnixScmRights.SendSocketHandle(_socket, msg, interruptFd);
+        UnixScmRights.Send(_socket, msg, interruptFd);
     }
 
     private void SendConnect(string name)
@@ -402,32 +403,18 @@ public sealed class MemifSlaveSession : IAsyncDisposable
 
     private static int CreateEventFd()
     {
-        var fd = eventfd(0, EfdNonblock | EfdCloexec);
-        if (fd < 0)
-            throw new IOException($"eventfd failed: {Marshal.GetLastWin32Error()}");
-        return fd;
+        var fd = Libc.Eventfd(0, Libc.EfdNonblock | Libc.EfdCloexec);
+        return fd < 0 ? throw Libc.Error("eventfd") : fd;
     }
 
     private static void CloseFd(ref int fd)
     {
         if (fd >= 0)
         {
-            LibcClose(fd);
+            Libc.Close(fd);
             fd = -1;
         }
     }
-
-    private const int EfdNonblock = 0x800;
-    private const int EfdCloexec = 0x80000;
-
-    [DllImport("libc", EntryPoint = "eventfd", SetLastError = true)]
-    private static extern int eventfd(uint initval, int flags);
-
-    [DllImport("libc", SetLastError = true)]
-    private static extern unsafe nint write(int fd, void* buffer, nuint count);
-
-    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
-    private static extern int LibcClose(int fd);
 
     private sealed unsafe class MemifMappedRegion : IDisposable
     {
@@ -445,7 +432,7 @@ public sealed class MemifSlaveSession : IAsyncDisposable
         public void Dispose()
         {
             NativeMmap.Unmap(Base, Size);
-            LibcClose(Fd);
+            Libc.Close(Fd);
         }
     }
 }

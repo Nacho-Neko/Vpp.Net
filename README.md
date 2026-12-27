@@ -8,7 +8,8 @@ Pure managed [VPP](https://fd.io/) client for .NET: Binary API socket transport,
 |---------|-------------|
 | `src/Vpp.Net` | Binary API, stats, memif SDK, session host |
 | `src/Vpp.Net.Dhcp` | Per-VM vhost DHCP/DHCPv6 over memif |
-| `tools/Vpp.Net.BinApiGen` | VPP JSON API → C# code generator |
+| `src/Vpp.Net.Generators` | Source generator: wire encoding for the DTOs in `src/Vpp.Net/Api` |
+| `tools/Vpp.Net.BinApiGen` | Scaffolds DTO files from VPP's `*.api.json` / `*.api_types.h` |
 | `native/vpp-session-bridge` | VCL → .NET SessionHost Unix bridge |
 
 ## Build & test
@@ -28,11 +29,10 @@ make -C native/vpp-session-bridge mock
 make -C native/vpp-session-bridge
 ```
 
-## Binapi generation
+## Binary API bindings
 
-```bash
-dotnet run --project tools/Vpp.Net.BinApiGen -- /usr/share/vpp/api src/Vpp.Net/BinApi/Generated
-```
+Bound against VPP 26.06. One DTO per file under `src/Vpp.Net/Api/<module>/`, each carrying the official C
+definition; see [`src/Vpp.Net/README.md`](src/Vpp.Net/README.md) for how to add a message or move to a new release.
 
 ## Submodule usage (Zephyr)
 

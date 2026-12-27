@@ -3,6 +3,7 @@ using System.Text;
 
 namespace Vpp.Net.Stats;
 
+/// <summary>stat_directory_type_t(vlib/stats/shared.h).</summary>
 public enum StatDirectoryType : uint
 {
     Illegal = 0,
@@ -17,27 +18,38 @@ public enum StatDirectoryType : uint
     Gauge = 9,
 }
 
+/// <summary>
+/// vlib_stats_entry_t(vlib/stats/shared.h),144 字节:type 4 字节,补 4,一个 8 字节的联合体,name 128 字节.
+/// 联合体是哪一个成员看 <see cref="Type"/>.
+/// </summary>
 [StructLayout(LayoutKind.Explicit, Size = 144)]
 public struct StatSegmentEntry
 {
     [FieldOffset(0)] public StatDirectoryType Type;
-    [FieldOffset(8)] public uint Index1;
-    [FieldOffset(12)] public uint Index2;
-    [FieldOffset(8)] public ulong Index;
-    [FieldOffset(8)] public ulong Value;
-    [FieldOffset(8)] public long DataPointer;
-    [FieldOffset(16)] public unsafe fixed byte NameBytes[128];
 
-    public string ReadName()
+    /// <summary>符号链接:指向目录的第几项.</summary>
+    [FieldOffset(8)] public uint Index1;
+
+    /// <summary>符号链接:只取那一项的第几列;~0 是全部.</summary>
+    [FieldOffset(12)] public uint Index2;
+
+    /// <summary>标量和 gauge 的值.</summary>
+    [FieldOffset(8)] public ulong Value;
+
+    /// <summary>计数器和名字向量:数据在 VPP 进程里的地址.</summary>
+    [FieldOffset(8)] public long DataPointer;
+
+    [FieldOffset(16)] private unsafe fixed byte _name[128];
+
+    public readonly unsafe string Name
     {
-        unsafe
+        get
         {
-            fixed (byte* p = NameBytes)
+            fixed (byte* name = _name)
             {
-                var len = 0;
-                while (len < 128 && p[len] != 0)
-                    len++;
-                return len == 0 ? string.Empty : Encoding.UTF8.GetString(p, len);
+                var bytes = new ReadOnlySpan<byte>(name, 128);
+                var end = bytes.IndexOf((byte)0);
+                return Encoding.UTF8.GetString(end < 0 ? bytes : bytes[..end]);
             }
         }
     }
@@ -47,54 +59,18 @@ public readonly record struct StatDirectoryItem(uint Index, StatDirectoryType Ty
 
 public static class StatSegmentDirectory
 {
-    public const int EntrySize = 144;
-    public const int VecHeaderSize = 8;
-
+    /// <summary>名字 → 目录项.<see cref="VppStatSegment.Epoch"/> 变了要重建.</summary>
     public static IReadOnlyDictionary<string, StatDirectoryItem> BuildIndex(VppStatSegment segment)
-        => segment.OptimisticRead(BuildIndexCore);
-
-    private static Dictionary<string, StatDirectoryItem> BuildIndexCore(VppStatSegment segment)
-    {
-        var result = new Dictionary<string, StatDirectoryItem>(StringComparer.Ordinal);
-        var dirOffset = segment.AdjustPointer(segment.DirectoryVectorRaw);
-        if (dirOffset < 0)
-            return result;
-
-        var count = segment.ReadVecLengthAtDataOffset(dirOffset);
-        for (uint i = 0; i < count; i++)
+        => segment.OptimisticRead(static segment =>
         {
-            var entry = segment.ReadEntryAtDirectoryOffset(dirOffset, i);
-            if (entry.Type is StatDirectoryType.Illegal or StatDirectoryType.Empty)
-                continue;
-            var name = entry.ReadName();
-            if (name.Length == 0)
-                continue;
-            result[name] = new StatDirectoryItem(i, entry.Type, name);
-        }
-        return result;
-    }
+            var index = new Dictionary<string, StatDirectoryItem>(StringComparer.Ordinal);
+            for (uint i = 0, count = segment.EntryCount; i < count; i++)
+            {
+                var entry = segment.ReadEntry(i);
+                if (entry.Type is not (StatDirectoryType.Illegal or StatDirectoryType.Empty) && entry.Name is { Length: > 0 } name)
+                    index[name] = new StatDirectoryItem(i, entry.Type, name);
+            }
 
-    public static IEnumerable<StatDirectoryItem> Match(IReadOnlyDictionary<string, StatDirectoryItem> index, string pattern)
-    {
-        if (pattern == "*")
-        {
-            foreach (var kv in index)
-                yield return kv.Value;
-            yield break;
-        }
-
-        var prefix = pattern.EndsWith('*') ? pattern[..^1] : null;
-        var suffix = pattern.StartsWith('*') ? pattern[1..] : null;
-
-        foreach (var kv in index)
-        {
-            var name = kv.Key;
-            if (prefix is not null && name.StartsWith(prefix, StringComparison.Ordinal))
-                yield return kv.Value;
-            else if (suffix is not null && name.EndsWith(suffix, StringComparison.Ordinal))
-                yield return kv.Value;
-            else if (string.Equals(name, pattern, StringComparison.Ordinal))
-                yield return kv.Value;
-        }
-    }
+            return index;
+        });
 }

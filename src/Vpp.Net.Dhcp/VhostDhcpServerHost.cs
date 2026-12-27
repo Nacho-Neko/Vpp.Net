@@ -1,7 +1,5 @@
 using System.Collections.Concurrent;
 using Vpp.Net.Api;
-using Vpp.Net.BinApi.Handwritten;
-using Vpp.Net.Core;
 using Vpp.Net.Sdk.Memif;
 
 namespace Vpp.Net.Dhcp;
@@ -33,7 +31,8 @@ public sealed class VhostDhcpServerHost : IAsyncDisposable
         if (_channels.ContainsKey(vmId))
             throw new InvalidOperationException($"VM '{vmId}' already registered.");
 
-        var (swIfIndex, socketId, socketPath) = await VppMemifHelper.CreateMasterAsync(_conn, masterOptions, cancellationToken)
+        var socketPath = masterOptions.SocketPath;
+        var (swIfIndex, socketId) = await MemifMaster.CreateAsync(_conn, masterOptions, cancellationToken)
             .ConfigureAwait(false);
         MemifSlaveSession memif;
         try
@@ -112,8 +111,7 @@ public sealed class VhostDhcpServerHost : IAsyncDisposable
             return;
         try
         {
-            await _conn.InvokeAsync<MemifDelete, RetvalReply>(new MemifDelete { SwIfIndex = swIfIndex })
-                .ConfigureAwait(false);
+            await _conn.InvokeAsync(new MemifDelete { SwIfIndex = swIfIndex }).ConfigureAwait(false);
         }
         catch
         {
@@ -127,7 +125,7 @@ public sealed class VhostDhcpServerHost : IAsyncDisposable
             return;
         try
         {
-            await _conn.InvokeAsync<MemifSocketFilenameAddDelV2, MemifSocketFilenameAddDelV2Reply>(
+            await _conn.InvokeAsync(
                 new MemifSocketFilenameAddDelV2
                 {
                     IsAdd = false,

@@ -4,6 +4,8 @@ namespace Vpp.Net.Tests.Sdk;
 
 public sealed class NativeHeapTests
 {
+    private static unsafe bool IsPageAligned(void* pointer) => pointer is not null && (nuint)pointer % NativeHeap.SystemPageSize == 0;
+
     [Fact]
     public unsafe void Alloc_returns_page_aligned_pointer()
     {
@@ -11,8 +13,7 @@ public sealed class NativeHeapTests
         try
         {
             ptr = NativeHeap.Alloc(1);
-            Assert.True(NativeHeap.IsPageAligned(ptr));
-            Assert.True(NativeHeap.SystemPageSize > 0);
+            Assert.True(IsPageAligned(ptr));
         }
         finally
         {
@@ -29,8 +30,8 @@ public sealed class NativeHeapTests
         {
             a = NativeHeap.Alloc(NativeHeap.SystemPageSize - 1);
             b = NativeHeap.Alloc(NativeHeap.SystemPageSize);
-            Assert.True(NativeHeap.IsPageAligned(a));
-            Assert.True(NativeHeap.IsPageAligned(b));
+            Assert.True(IsPageAligned(a));
+            Assert.True(IsPageAligned(b));
         }
         finally
         {
@@ -46,7 +47,7 @@ public sealed class NativeHeapTests
         try
         {
             ptr = NativeHeap.Alloc(NativeHeap.SystemHugePageSize, NativeHeapFlags.PreferHugePages);
-            Assert.True(NativeHeap.IsPageAligned(ptr));
+            Assert.True(IsPageAligned(ptr));
         }
         finally
         {

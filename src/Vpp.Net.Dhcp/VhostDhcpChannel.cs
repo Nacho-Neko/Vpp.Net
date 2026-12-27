@@ -1,4 +1,3 @@
-using Vpp.Net.Core;
 using Vpp.Net.Sdk.Memif;
 
 namespace Vpp.Net.Dhcp;
@@ -49,7 +48,7 @@ public sealed class VhostDhcpChannel : IAsyncDisposable
             return false;
 
         ProcessRxBatch(batch[..count]);
-        _memif.ReleaseRx(count, batch[..count]);
+        _memif.ReleaseRx(count);
         return true;
     }
 
