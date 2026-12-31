@@ -1,0 +1,183 @@
+{
+    "module": "pipe",
+    "types": [],
+    "messages": [
+        [
+            "pipe_create",
+            [
+                "u16",
+                "_vl_msg_id"
+            ],
+            [
+                "u32",
+                "client_index"
+            ],
+            [
+                "u32",
+                "context"
+            ],
+            [
+                "bool",
+                "is_specified"
+            ],
+            [
+                "u32",
+                "user_instance"
+            ],
+            {
+                "crc": "0xbb263bd3",
+                "options": {},
+                "comment": "/** \\brief Initialize a new pipe interface with the given parameters\n    @param client_index - opaque cookie to identify the sender\n    @param context - sender context, to match reply w/ request\n    @param is_specified - if non-0, a specific user_instance is being requested\n    @param user_instance - requested instance, ~0 => dynamically allocate\n*/"
+            }
+        ],
+        [
+            "pipe_create_reply",
+            [
+                "u16",
+                "_vl_msg_id"
+            ],
+            [
+                "u32",
+                "context"
+            ],
+            [
+                "i32",
+                "retval"
+            ],
+            [
+                "vl_api_interface_index_t",
+                "sw_if_index"
+            ],
+            [
+                "vl_api_interface_index_t",
+                "pipe_sw_if_index",
+                2
+            ],
+            {
+                "crc": "0xb7ce310c",
+                "options": {},
+                "comment": "/** \\brief Reply for pipe create reply\n    @param context - returned sender context, to match reply w/ request\n    @param retval - return code\n    @param sw_if_index - software index allocated for the new pipe parent interface\n                         Use the parent interface for link up/down and to delete\n    @param pipe_sw_if_index - the two SW indicies that form the ends of the pipe.\n*/"
+            }
+        ],
+        [
+            "pipe_delete",
+            [
+                "u16",
+                "_vl_msg_id"
+            ],
+            [
+                "u32",
+                "client_index"
+            ],
+            [
+                "u32",
+                "context"
+            ],
+            [
+                "vl_api_interface_index_t",
+                "sw_if_index"
+            ],
+            {
+                "crc": "0xf9e6675e",
+                "options": {},
+                "comment": "/** \\brief Delete pipe interface\n    @param client_index - opaque cookie to identify the sender\n    @param context - sender context, to match reply w/ request\n    @param sw_if_index - interface index of existing parent pipe interface\n*/"
+            }
+        ],
+        [
+            "pipe_delete_reply",
+            [
+                "u16",
+                "_vl_msg_id"
+            ],
+            [
+                "u32",
+                "context"
+            ],
+            [
+                "i32",
+                "retval"
+            ],
+            {
+                "crc": "0xe8d4e804",
+                "options": {}
+            }
+        ],
+        [
+            "pipe_dump",
+            [
+                "u16",
+                "_vl_msg_id"
+            ],
+            [
+                "u32",
+                "client_index"
+            ],
+            [
+                "u32",
+                "context"
+            ],
+            {
+                "crc": "0x51077d14",
+                "options": {},
+                "comment": "/** \\brief Dump pipe interfaces request */"
+            }
+        ],
+        [
+            "pipe_details",
+            [
+                "u16",
+                "_vl_msg_id"
+            ],
+            [
+                "u32",
+                "context"
+            ],
+            [
+                "vl_api_interface_index_t",
+                "sw_if_index"
+            ],
+            [
+                "vl_api_interface_index_t",
+                "pipe_sw_if_index",
+                2
+            ],
+            [
+                "u32",
+                "instance"
+            ],
+            {
+                "crc": "0xc52b799d",
+                "options": {}
+            }
+        ]
+    ],
+    "unions": [],
+    "enums": [],
+    "enumflags": [],
+    "services": {
+        "pipe_create": {
+            "reply": "pipe_create_reply"
+        },
+        "pipe_delete": {
+            "reply": "pipe_delete_reply"
+        },
+        "pipe_dump": {
+            "reply": "pipe_details",
+            "stream": true
+        }
+    },
+    "options": {
+        "version": "1.0.1"
+    },
+    "aliases": {
+        "interface_index": {
+            "type": "u32"
+        }
+    },
+    "vl_api_version": "0xc159134a",
+    "imports": [
+        "vnet/interface_types.api"
+    ],
+    "counters": [],
+    "paths": []
+}

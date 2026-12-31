@@ -14,8 +14,8 @@ public sealed class ConformanceTests
 
     public static TheoryData<Type> Messages => [.. Dtos<VppMessageAttribute>()];
 
-    /// <summary>Mtu 是给 <c>u32 mtu[4]</c> 起的名字,官方没有这个 typedef.</summary>
-    public static TheoryData<Type> Types => [.. Dtos<VppTypeAttribute>().Where(t => t != typeof(Mtu))];
+    /// <summary>Mtu 和 PipeEnds 是给定长数组的下标起的名字,官方没有这两个 typedef.</summary>
+    public static TheoryData<Type> Types => [.. Dtos<VppTypeAttribute>().Where(t => t != typeof(Mtu) && t != typeof(PipeEnds))];
 
     [Theory]
     [MemberData(nameof(Messages))]
@@ -113,6 +113,7 @@ public sealed class ConformanceTests
         Address => Address.Parse("10.0.0.1"),
         Prefix => Prefix.Parse("10.0.0.1/24"),
         Mtu => new Mtu { L3 = 1, Ip4 = 2, Ip6 = 3, Mpls = 4 },
+        PipeEnds => new PipeEnds { End0 = 1, End1 = 2 },
         _ => null,
     };
 }
