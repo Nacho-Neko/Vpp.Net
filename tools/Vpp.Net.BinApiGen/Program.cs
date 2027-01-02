@@ -113,6 +113,9 @@ sealed class Scaffold(string version, string outDir, bool force, Dictionary<stri
         {
             // 头:_vl_msg_id,请求还有 client_index,然后 context;回复再跳过 retval.
             var header = raw.TakeWhile(f => f[1]!.GetValue<string>() is "_vl_msg_id" or "client_index" or "context").Count();
+            // 个别回复的头里也有 client_index,context 的位置就不一样,连接要知道.
+            if ((name.EndsWith("_reply") || name.EndsWith("_details")) && raw.Take(header).Any(f => f[1]!.GetValue<string>() == "client_index"))
+                link += ", ClientIndex = true";
             raw = raw.Skip(header).ToList();
             // retval 一般紧跟在 context 后面,由连接读走,DTO 里不列;不在最前面的(如 acl_add_replace_reply)留在原位.
             if (name.EndsWith("_reply"))

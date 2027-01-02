@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Vpp.Net.Api;
 
 namespace Vpp.Net.Tests.Core;
 
@@ -75,6 +76,29 @@ public sealed class VppConnectionTests : IAsyncLifetime
         var rejected = await Assert.ThrowsAsync<VppApiException>(() => _connection.InvokeAsync(new Poke { Retval = -68 }, Ct));
         Assert.Equal(-68, rejected.Retval);
         Assert.Equal(7u, await EchoAsync(7, Ct));
+    }
+
+    /// <summary>这条回复的头里 context 前面多一个 client_index;按普通回复读,context 是 0,七条全丢.</summary>
+    [Fact]
+    public async Task Rx_placement_rows_captured_from_vpp_all_come_back()
+    {
+        for (var round = 0; round < 3; round++)
+        {
+            var queues = await _connection.DumpAsync(new SwInterfaceRxPlacementDump(), Ct).ToListAsync(Ct);
+            Assert.Equal([3u, 8u, 11u, 12u, 2u, 7u, 1u], queues.Select(q => q.SwIfIndex));
+            Assert.All(queues, q => Assert.Equal((0u, 0u, RxMode.Polling), (q.QueueId, q.WorkerId, q.Mode)));
+            // 别的回复的头没变.
+            Assert.Equal(2, (await DumpAsync(2)).Count);
+            Assert.Equal(9u, await EchoAsync(9, Ct));
+        }
+    }
+
+    [Fact]
+    public async Task Reply_with_client_index_in_its_header_reaches_its_request()
+    {
+        var replies = await Task.WhenAll(Enumerable.Range(0, 100).Select(async i => (await _connection.InvokeAsync(new Stamp { Value = (uint)i }, Ct)).Value));
+        Assert.Equal(Enumerable.Range(0, 100).Select(i => (uint)i), replies);
+        Assert.Equal(5u, await EchoAsync(5, Ct));
     }
 
     [Fact]

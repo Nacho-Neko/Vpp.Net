@@ -25,6 +25,9 @@ public sealed class VppConnection : IVppConnection
     /// <summary>回复和 details 的头:u16 _vl_msg_id,u32 context.</summary>
     private const int ReplyHeaderSize = 6;
 
+    /// <summary>少数回复的头:u16 _vl_msg_id,u32 client_index,u32 context.</summary>
+    private const int ClientIndexReplyHeaderSize = 10;
+
     /// <summary>长度字段比这还大就是流错位了.</summary>
     private const uint MaxMessageBytes = 64 << 20;
 
@@ -35,6 +38,9 @@ public sealed class VppConnection : IVppConnection
     private readonly TimeSpan _replyTimeout;
     private readonly SemaphoreSlim _writing = new(1, 1);
     private readonly ConcurrentDictionary<uint, Channel<Received>> _waiting = new();
+
+    /// <summary>头里带 client_index 的回复的编号.读循环要先知道是哪几条才找得到 context,所以发请求之前登记.</summary>
+    private readonly ConcurrentDictionary<ushort, bool> _clientIndexed = new();
     private readonly byte[] _header = new byte[TransportHeaderSize];
     private readonly CancellationTokenSource _closing = new();
     private FrozenDictionary<string, ushort> _messageIds = FrozenDictionary<string, ushort>.Empty;
@@ -92,6 +98,7 @@ public sealed class VppConnection : IVppConnection
     public async Task<TReply> InvokeAsync<TReply>(IVppRequest<TReply> request, CancellationToken cancellationToken = default)
         where TReply : IVppReply<TReply>
     {
+        Expect<TReply>();
         using var message = await ExchangeAsync(request, TReply.Id, cancellationToken).ConfigureAwait(false);
         return Parse(message, request);
 
@@ -110,6 +117,7 @@ public sealed class VppConnection : IVppConnection
     {
         var details = MessageId(TDetails.Id);
         var end = MessageId(IdOf<ControlPingReply>());
+        Expect<TDetails>();
         var context = Interlocked.Increment(ref _lastContext);
         var replies = Listen(context);
         try
@@ -212,6 +220,14 @@ public sealed class VppConnection : IVppConnection
     private ushort MessageId(string id)
         => _messageIds.TryGetValue(id, out var number) ? number : throw new UnknownVppMessageException(id);
 
+    /// <summary>要等这种回复了.VPP 不认识它时不管,发请求的地方会报.</summary>
+    private void Expect<TReply>()
+        where TReply : IVppReply<TReply>
+    {
+        if (TReply.HasClientIndex && _messageIds.TryGetValue(TReply.Id, out var number))
+            _clientIndexed.TryAdd(number, true);
+    }
+
     /// <summary>请求的头:u16 _vl_msg_id,u32 client_index,u32 context.</summary>
     private Task SendAsync(IVppMessage message, uint context, CancellationToken cancellationToken)
     {
@@ -284,6 +300,18 @@ public sealed class VppConnection : IVppConnection
             while (true)
             {
                 var message = await ReadAsync(_closing.Token).ConfigureAwait(false);
+                if (_clientIndexed.ContainsKey(message.Id))
+                {
+                    if (message.Length < ClientIndexReplyHeaderSize)
+                    {
+                        var length = message.Length;
+                        message.Dispose();
+                        throw new VppTransportException($"invalid VPP message length {length}");
+                    }
+
+                    message = message with { HeaderSize = ClientIndexReplyHeaderSize };
+                }
+
                 // 没人等的 context(放弃了的 dump 剩下的回复,事件)直接丢掉.
                 if (!_waiting.TryGetValue(message.Context, out var replies) || !replies.Writer.TryWrite(message))
                     message.Dispose();
@@ -358,16 +386,17 @@ public sealed class VppConnection : IVppConnection
     }
 
     /// <summary>收到的一条消息,内存是借的:解析完就还,解析出来的值不指向它.</summary>
-    private readonly record struct Received(byte[] Buffer, int Length) : IDisposable
+    /// <param name="HeaderSize">头有多长;context 是头的最后 4 个字节.</param>
+    private readonly record struct Received(byte[] Buffer, int Length, int HeaderSize = ReplyHeaderSize) : IDisposable
     {
         public ReadOnlySpan<byte> Whole => Buffer.AsSpan(0, Length);
 
         public ushort Id => BinaryPrimitives.ReadUInt16BigEndian(Buffer);
 
-        public uint Context => BinaryPrimitives.ReadUInt32BigEndian(Buffer.AsSpan(2));
+        public uint Context => BinaryPrimitives.ReadUInt32BigEndian(Buffer.AsSpan(HeaderSize - 4));
 
-        /// <summary>头(u16 _vl_msg_id,u32 context)之后的部分.</summary>
-        public ReadOnlySpan<byte> Body => Buffer.AsSpan(ReplyHeaderSize, Length - ReplyHeaderSize);
+        /// <summary>头之后的部分.</summary>
+        public ReadOnlySpan<byte> Body => Buffer.AsSpan(HeaderSize, Length - HeaderSize);
 
         public void Dispose() => ArrayPool<byte>.Shared.Return(Buffer);
     }

@@ -11,6 +11,23 @@ internal sealed class FakeVppServer : IAsyncDisposable
     [
         "row_dump_00000000", "row_details_00000000", "echo_00000000", "echo_reply_00000000",
         "poke_00000000", "poke_reply_e8d4e804", "control_ping_51077d14", "control_ping_reply_f6b0b8ca",
+        "sw_interface_rx_placement_dump_f9e6675e", "sw_interface_rx_placement_details_9e44a7ce",
+        "stamp_00000000", "stamp_reply_00000000",
+    ];
+
+    /// <summary>
+    /// 2027-01-02 从一台 VPP 26.10 的 API 套接字上抄下来的 sw_interface_rx_placement_details,一行一条,整条消息:
+    /// u16 _vl_msg_id(那台上是 879),u32 client_index,u32 context(当时发的是 0x11223344),sw_if_index,queue_id,worker_id,mode.
+    /// </summary>
+    private static readonly string[] CapturedRxPlacement =
+    [
+        "036F000000001122334400000003000000000000000000000001",
+        "036F000000001122334400000008000000000000000000000001",
+        "036F00000000112233440000000B000000000000000000000001",
+        "036F00000000112233440000000C000000000000000000000001",
+        "036F000000001122334400000002000000000000000000000001",
+        "036F000000001122334400000007000000000000000000000001",
+        "036F000000001122334400000001000000000000000000000001",
     ];
 
     private readonly Socket _listener = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -60,6 +77,7 @@ internal sealed class FakeVppServer : IAsyncDisposable
         await stream.WriteAsync(Frame(Hello()), _stop.Token);
 
         uint rows = 0;
+        var placement = false;
         while (await ReadAsync(stream) is { } request)
         {
             // 请求的头:u16 _vl_msg_id,u32 client_index,u32 context.
@@ -71,6 +89,20 @@ internal sealed class FakeVppServer : IAsyncDisposable
             {
                 case "row_dump_00000000":
                     rows = BinaryPrimitives.ReadUInt32BigEndian(body);
+                    break;
+                case "sw_interface_rx_placement_dump_f9e6675e":
+                    placement = true;
+                    break;
+                case "control_ping_51077d14" when placement:
+                    placement = false;
+                    // 只换成这里的消息编号和这次请求的 context,别的字节原样.
+                    var captured = CapturedRxPlacement.Select(Convert.FromHexString)
+                        .SelectMany(m => Frame([.. Id("sw_interface_rx_placement_details"), .. m.AsSpan(2, 4), .. context, .. m.AsSpan(10)]));
+                    await stream.WriteAsync((byte[])[.. captured, .. Frame([.. Id("control_ping_reply"), .. context, .. U32(0), .. U32(1), .. U32(4242)])], _stop.Token);
+                    break;
+                // 回复的头里 context 前面多一个 client_index.
+                case "stamp_00000000":
+                    await stream.WriteAsync(Frame([.. Id("stamp_reply"), .. U32(0x80000002), .. context, .. U32(0), .. body]), _stop.Token);
                     break;
                 case "control_ping_51077d14":
                     var batch = Enumerable.Range(0, (int)rows).SelectMany(i => Frame([.. Id("row_details"), .. context, .. U32((uint)i)]));
@@ -134,6 +166,18 @@ internal partial record struct Echo
 
 [VppMessage("echo_reply", 0)]
 internal partial record struct EchoReply
+{
+    public uint Value { get; init; }
+}
+
+[VppMessage("stamp", 0, Reply = typeof(StampReply))]
+internal partial record struct Stamp
+{
+    public uint Value { get; init; }
+}
+
+[VppMessage("stamp_reply", 0, ClientIndex = true)]
+internal partial record struct StampReply
 {
     public uint Value { get; init; }
 }

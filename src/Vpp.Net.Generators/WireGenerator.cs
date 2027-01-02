@@ -51,6 +51,8 @@ public sealed class WireGenerator : IIncrementalGenerator
                     : "retval = r.I32(); return ReadFields(ref r);";
                 interfaces.Add($"global::Vpp.Net.IVppReply<{self}>");
                 members.AppendLine($"    static string global::Vpp.Net.IVppReply<{self}>.Id => \"{id}\";").AppendLine();
+                if (attribute.NamedArguments.FirstOrDefault(a => a.Key == "ClientIndex").Value.Value is true)
+                    members.AppendLine($"    static bool global::Vpp.Net.IVppReply<{self}>.HasClientIndex => true;").AppendLine();
                 members.AppendLine($"    static {self} global::Vpp.Net.IVppReply<{self}>.ReadReply(ref {Reader} r, out int retval)")
                     .AppendLine($"    {{ {retval} }}").AppendLine();
             }

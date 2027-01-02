@@ -53,6 +53,10 @@ internal sealed class OfficialApi
 
     public List<OfficialField> Type(string name) => Fields(_types[name]);
 
+    /// <summary>头里有没有 client_index.请求都有;回复一般没有,有的那几条 context 的位置不一样.</summary>
+    public bool HasClientIndex(string message)
+        => Fields(_messages[message]).TakeWhile(f => f.Name is "_vl_msg_id" or "client_index" or "context").Any(f => f.Name == "client_index");
+
     /// <summary>
     /// 头之后的字段,和 DTO 的约定一样:回复的 retval 紧跟在 context 后面时不算在内,
     /// 排在别的字段后面时留在原位.

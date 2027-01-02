@@ -43,6 +43,9 @@ public interface IVppReply<TSelf> : IVppWire<TSelf>
 {
     static abstract string Id { get; }
 
+    /// <summary>见 <see cref="VppMessageAttribute.ClientIndex"/>.</summary>
+    static virtual bool HasClientIndex => false;
+
     /// <summary>读 context 之后的全部内容;retval 在哪由消息自己知道,没有的给 0.</summary>
     static abstract TSelf ReadReply(ref WireReader reader, out int retval);
 }
@@ -77,6 +80,12 @@ public sealed class VppMessageAttribute(string name, uint crc) : Attribute
     public Type? Reply { get; init; }
 
     public Type? Details { get; init; }
+
+    /// <summary>
+    /// 回复的头一般是 <c>u16 _vl_msg_id; u32 context;</c>.官方有几条回复在 context 前面还列了 <c>u32 client_index;</c>
+    /// (如 <c>sw_interface_rx_placement_details</c>),context 的位置就不一样,要在这里标出来.
+    /// </summary>
+    public bool ClientIndex { get; init; }
 }
 
 /// <summary>定长:<c>string x[n]</c>,或 n 个元素的数组.</summary>

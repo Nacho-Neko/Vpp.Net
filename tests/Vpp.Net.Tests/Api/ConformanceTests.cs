@@ -27,6 +27,17 @@ public sealed class ConformanceTests
         AssertLayout(dto, Official.Body(message.Name));
     }
 
+    /// <summary>回复的 context 在哪取决于头里有没有 client_index;标错了回复就对不上请求.</summary>
+    [Theory]
+    [MemberData(nameof(Messages))]
+    public void Reply_header_matches_the_official_definition(Type dto)
+    {
+        var message = dto.GetCustomAttribute<VppMessageAttribute>()!;
+        var isReply = message.Name.EndsWith("_reply", StringComparison.Ordinal) || message.Name.EndsWith("_details", StringComparison.Ordinal);
+        Assert.True(isReply || Official.HasClientIndex(message.Name), $"请求 {message.Name} 的头里应该有 client_index");
+        Assert.Equal(isReply && Official.HasClientIndex(message.Name), message.ClientIndex);
+    }
+
     [Theory]
     [MemberData(nameof(Messages))]
     public void Request_is_paired_with_the_official_reply(Type dto)
